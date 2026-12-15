@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.1](changelog/0.4.x/0.4.1.md) — 2026-12-14
+
+Find the works performed on each release track and resolve external URLs to MusicBrainz IDs.
+
 ## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-11-21 · ⚠️ Breaking
 
 Identify release editions and explore MusicBrainz credits and areas.
