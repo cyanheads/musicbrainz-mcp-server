@@ -47,12 +47,12 @@ It is the music leg of the culture cluster (alongside `openlibrary`, `gutenberg`
 
 **Audience:** music tooling and discovery agents, catalogers and metadata engineers, "what album is this / who played on it" assistants, and anything resolving a track / artist / release to stable IDs and linked facts.
 
-**Access model — three request types, no overlap.** Every tool maps to exactly one of MusicBrainz's three access modes:
+**MusicBrainz access modes.** Identifier lookup uses search for barcodes and dedicated endpoints for ISRCs, ISWCs and URLs.
 
 | Mode | Endpoint shape | Tool(s) | When |
 |:-----|:---------------|:--------|:-----|
-| **Search** | `/ws/2/{type}?query=…` (Lucene) | `search_entities` | You have *text*, not an MBID. Returns ranked MBIDs + score. |
-| **Lookup** | `/ws/2/{type}/{mbid}?inc=…` | `get_artist`, `get_release_group`, `get_release`, `get_recording`, `get_work`, `get_label`, `lookup_identifier` | Start from an MBID, ISRC, ISWC, barcode or external URL. `inc=` folds linked data into one call. |
+| **Search** | `/ws/2/{type}?query=…` (Lucene) | `search_entities`, `lookup_identifier` | Search by text or barcode for ranked matches. |
+| **Lookup** | `/ws/2/{type}/{id}?inc=…` or `/ws/2/url?resource=…` | `get_artist`, `get_release_group`, `get_release`, `get_recording`, `get_work`, `get_label`, `lookup_identifier` | Start from an MBID, ISRC, ISWC or external URL. `inc=` folds linked data into one call. |
 | **Browse** | `/ws/2/{type}?{link}={mbid}&limit=…&offset=…` | `browse_entities` | You need the complete linked entity set, including beyond capped artist release-groups or release-group editions. |
 
 ## Requirements
@@ -199,12 +199,12 @@ Per-tool typed contracts (`errors: [{ reason, code, when, recovery, retryable? }
 |:--------|:-------|:-----|:-----|:----------|
 | all `get_*` | `invalid_mbid` | `ValidationError` | MBID is malformed or the all-zeros sentinel — rejected locally before fetch; an upstream domain 400 uses the same reason | no |
 | all `get_*` | `entity_not_found` | `NotFound` | MBID is well-formed but no such entity exists — MusicBrainz returns **HTTP 404** `{"error":"Not Found"}` | no |
-| `get_release` | `track_works_unavailable` | `ServiceUnavailable` | The primary release lookup succeeded but the work request returned 400 or 404. Retry with `track_works=false` for the release alone. | no |
+| `get_release` | `track_works_unavailable` | `ServiceUnavailable` | The primary release lookup succeeded but the work request returned 400, 404 or 422. Retry with `track_works=false` for the release alone. | no |
 | `get_cover_art` | `invalid_mbid` | `ValidationError` | Malformed/all-zero MBID rejected locally before CAA fetch; an upstream domain 400 uses the same reason | no |
 | `get_cover_art` | `entity_not_found` | `NotFound` | CAA returns 404 and the WS/2 check of the same entity type returns 404 — no such release / release-group | no |
 | `get_cover_art` | *(none — empty set)* | — | No art for a verified entity — CAA 404 + WS/2 200, mapped to an empty image set with a notice, **not** an error. A WS/2 check that itself fails keeps the empty set and says existence is unconfirmed | — |
 | `lookup_identifier` | `identifier_not_found` | `NotFound` | A well-formed identifier resolves to no supported entities, including a known URL without supported relationships | no |
-| `lookup_identifier` | `invalid_identifier` | `ValidationError` | Malformed or credential-bearing URL, unsupported URL scheme, malformed ISRC/ISWC rejected locally or by upstream **400**, or a barcode holding anything but digits once spaces/hyphens are removed (rejected locally, before the call) | no |
+| `lookup_identifier` | `invalid_identifier` | `ValidationError` | Malformed ISRC or ISWC, malformed or credential-bearing URL, unsupported URL scheme, barcode containing nondigits after removing spaces and hyphens, or a dedicated endpoint returning 400 or 422 | no |
 | `search_entities` | `blank_query` | `ValidationError` | Query is whitespace-only — rejected locally, before the call, instead of MusicBrainz's generic blank-query **400** | no |
 | `search_entities` | `search_window_exceeded` | `ValidationError` | Offset is at least 500; narrow the query or browse a linked set | no |
 | `get_artist` | `invalid_credit_filter` | `ValidationError` | A credit filter or paging parameter needs an explicit credit mode, or a role list contains an empty member | no |
