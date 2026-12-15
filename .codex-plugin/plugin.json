@@ -1,7 +1,7 @@
 {
   "name": "musicbrainz-mcp-server",
   "version": "0.4.0",
-  "description": "Search artists, releases, recordings, works, and labels; traverse relationships; resolve ISRC/ISWC/barcode; fetch cover art via MCP. STDIO or Streamable HTTP.",
+  "description": "Search MusicBrainz artists, releases, recordings, works and labels. Follow credits and relationships, resolve ISRCs, ISWCs, barcodes and URLs, and find cover art via MCP over stdio or Streamable HTTP.",
   "author": {
     "name": "Casey Hand",
     "email": "casey@caseyjhand.com",
@@ -26,8 +26,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "musicbrainz-mcp-server",
-    "shortDescription": "Search artists, releases, recordings, works, and labels; traverse relationships; resolve ISRC/ISWC/barcode; fetch cover art via MCP. STDIO or Streamable HTTP.",
-    "longDescription": "Read-only access to the MusicBrainz Web Service v2 and the Cover Art Archive. Full-text search across artists, release-groups, releases, recordings, works, and labels; entity lookups that fold in discographies, tracklists, and relationships; complete linked-set enumeration via browse; deterministic ISRC/ISWC/barcode resolution; and Cover Art Archive image fetch. Keyless and CC0 core data, rate-limited to ~1 request/second against MusicBrainz.",
+    "shortDescription": "Search MusicBrainz artists, releases, recordings, works and labels. Follow credits and relationships, resolve ISRCs, ISWCs, barcodes and URLs, and find cover art via MCP over stdio or Streamable HTTP.",
+    "longDescription": "Search MusicBrainz artists, release groups, releases, recordings, works, labels and areas. Browse discographies, compare pressings, link tracks to compositions and find Cover Art Archive images. Resolve ISRCs, ISWCs, barcodes and external URLs to MusicBrainz IDs. Read-only access to CC0 core data requires no key. MusicBrainz requests run at about one per second.",
     "developerName": "cyanheads",
     "category": "data",
     "capabilities": ["Read"],

@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: musicbrainz-mcp-server
-abstract: "Search artists, releases, recordings, works, and labels; traverse relationships; resolve ISRC/ISWC/barcode; fetch cover art via MCP. STDIO or Streamable HTTP."
+abstract: "Search MusicBrainz artists, releases, recordings, works and labels. Follow credits and relationships, resolve ISRCs, ISWCs, barcodes and URLs, and find cover art via MCP over stdio or Streamable HTTP."
 type: software
 authors:
   - family-names: Hand

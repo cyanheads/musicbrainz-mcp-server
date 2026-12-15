@@ -87,6 +87,98 @@ describe('lookup metadata characterization', () => {
 });
 
 describe('track-specific credits', () => {
+  it('joins ordered performances to each occurrence without mixing credits or inferring empty works', async () => {
+    const recording = { id: 'same', isrcs: ['GBBKS1700107', 'GBAYE9701274'] };
+    const performance = { type: 'performance', 'target-type': 'work' };
+    const repeated = {
+      recording: {
+        id: 'same',
+        relations: [
+          {
+            ...performance,
+            work: { id: 'b', title: 'First' },
+            attributes: ['cover', 'instrumental'],
+          },
+          { ...performance, 'target-type': 'artist' },
+          { ...performance, work: { id: 'a', title: 'Second' }, attributes: [] },
+        ],
+      },
+    };
+    lookup
+      .mockResolvedValueOnce({
+        id: MBID,
+        media: [
+          { tracks: [] },
+          {
+            tracks: [
+              { title: 'Intro', recording, 'artist-credit': credits },
+              { title: 'No work', recording: { id: 'none', isrcs: [] } },
+              { title: 'Unknown', recording: { id: 'unknown' } },
+              { title: 'Unmatched', recording: { id: 'other' } },
+              { title: 'Reprise', recording, 'artist-credit': [credits[1]] },
+            ],
+          },
+          { tracks: [{ title: 'Later' }] },
+        ],
+      })
+      .mockResolvedValueOnce({
+        id: MBID,
+        media: [
+          {
+            tracks: [
+              { recording: { id: 'none', relations: [{ type: 'other', 'target-type': 'work' }] } },
+              { recording: { id: 'unknown' } },
+            ],
+          },
+          { tracks: [repeated, repeated] },
+        ],
+      });
+    const result = await runToolContract(getReleaseTool, {
+      mbid: MBID,
+      track_works: true,
+      media_offset: 1,
+      media_limit: 1,
+    });
+    const works = [
+      { mbid: 'b', title: 'First', attributes: ['cover', 'instrumental'] },
+      { mbid: 'a', title: 'Second' },
+    ];
+    expect(result.structuredContent).toMatchObject({
+      mediaTotal: 3,
+      trackTotal: 6,
+      notice: expect.stringContaining('media_offset=2, media_limit=1, track_works=true'),
+      media: [
+        {
+          tracks: [
+            {
+              title: 'Intro',
+              works,
+              isrcs: ['GBBKS1700107', 'GBAYE9701274'],
+              artistCreditString: creditString,
+            },
+            { title: 'No work', works: [] },
+            { title: 'Unknown' },
+            { title: 'Unmatched' },
+            { title: 'Reprise', works, artistCreditString: 'Credited Bowie' },
+          ],
+        },
+      ],
+    });
+    const rows = (result.structuredContent as { media: { tracks: object[] }[] }).media[0]!.tracks;
+    expect(rows[1]).not.toHaveProperty('isrcs');
+    for (const row of rows.slice(2, 4)) expect(row).not.toHaveProperty('works');
+    const rendered = text(result);
+    expect(rendered).toContain('track_works=true');
+    const sections = rendered.split('\n- ');
+    for (const section of [sections[1], sections[5]]) {
+      expect(section).toContain('GBBKS1700107, GBAYE9701274');
+      expect(section).toContain('First (b) — cover, instrumental');
+      expect(section).toContain('Second (a)');
+    }
+    expect(sections[2]).toContain('Works: none');
+    for (const section of sections.slice(3, 5)) expect(section).not.toContain('Work');
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
   it('keeps credits per occurrence through whole-medium pages and both surfaces', async () => {
     const trackCredits = [
       {

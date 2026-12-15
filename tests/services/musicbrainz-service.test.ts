@@ -148,7 +148,7 @@ describe('MusicBrainzService', () => {
   it.each([
     ['release', 'artist-credits+labels+media+release-groups'],
     ['release-group', 'artist-credits'],
-    ['recording', 'artist-credits'],
+    ['recording', 'artist-credits+isrcs'],
     ['artist', null],
     ['label', null],
     ['work', null],
@@ -160,6 +160,9 @@ describe('MusicBrainzService', () => {
       createMockContext(),
     );
     const url = new URL(fetchMock.mock.calls[0]![0]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(url.origin).toBe('https://mb.test');
+    expect(url.pathname).toBe(`/ws/2/${target}`);
     expect(url.searchParams.get('inc')).toBe(includes);
   });
   it('parses a JSON lookup response and sends the descriptive User-Agent', async () => {

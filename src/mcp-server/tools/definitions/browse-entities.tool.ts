@@ -27,10 +27,14 @@ import type {
 import { applyPageLimit, PageLimit, pageNotice } from './_pagination.js';
 import {
   artistCreditString,
+  CoverArtStubSchema,
   classifyMbidError,
   formatDuration,
   MbidInput,
   normalizeArtistCredits,
+  normalizeCoverArtStub,
+  RecordingIsrcsSchema,
+  renderCoverArtStub,
   safeText,
 } from './_shared.js';
 import {
@@ -88,6 +92,10 @@ const EntityRefSchema = z
       .optional()
       .describe('Recording first-release date, possibly partial. Omitted when absent.'),
     ...ReleaseEditionSchema.shape,
+    isrcs: RecordingIsrcsSchema,
+    coverArt: CoverArtStubSchema.optional().describe(
+      'Release artwork availability from MusicBrainz. Omitted for other targets or when both artwork and count are unknown. Use musicbrainz_get_cover_art for image URLs.',
+    ),
   })
   .describe('A lightweight reference to a linked entity.');
 
@@ -117,6 +125,7 @@ function mapEntity(type: EntityType, raw: unknown): z.infer<typeof EntityRefSche
       name: e.title ?? '',
       artistCredit: artistCreditString(normalizeArtistCredits(e['artist-credit'])),
       ...(length ? { length } : {}),
+      ...(e.isrcs?.length ? { isrcs: e.isrcs } : {}),
       ...(e['first-release-date'] ? { firstReleaseDate: e['first-release-date'] } : {}),
     };
   }
@@ -127,6 +136,7 @@ function mapEntity(type: EntityType, raw: unknown): z.infer<typeof EntityRefSche
     : (e as RawRelease).date;
   const subtype = isReleaseGroup ? (e as RawReleaseGroup)['primary-type'] : undefined;
   const status = !isReleaseGroup ? (e as RawRelease).status : undefined;
+  const art = isReleaseGroup ? undefined : (e as RawRelease)['cover-art-archive'];
   return {
     ...common,
     name: e.title ?? '',
@@ -139,13 +149,16 @@ function mapEntity(type: EntityType, raw: unknown): z.infer<typeof EntityRefSche
     ...(date ? { date } : {}),
     ...((e as RawRelease).country ? { country: (e as RawRelease).country as string } : {}),
     ...(!isReleaseGroup ? mapReleaseEdition(e as RawRelease) : {}),
+    ...(typeof art?.artwork === 'boolean' || typeof art?.count === 'number'
+      ? { coverArt: normalizeCoverArtStub(art) }
+      : {}),
   };
 }
 
 export const browseEntitiesTool = tool('musicbrainz_browse_entities', {
   title: 'musicbrainz-mcp-server: browse entities',
   description:
-    'Paginate entities linked to one parent MBID. Accepted parents by target: artist → area, recording, release, release-group, work; label → area, release; release-group → artist, release; release → area, artist, label, recording, release-group, track_artist; recording → artist, release, work; work → artist. track_artist enumerates releases crediting an artist on tracks but not at release level. Artist release-groups and release-group editions embed one upstream page in get_* lookups; use browse for the complete linked set. Recording browse returns identities; use musicbrainz_get_recording for work relationships and musicbrainz_get_release for ordered tracks. offset pages to any depth; totalCount is the exact filtered upstream total. Preserve supported type, status and release_group_status filters on continuation. For artist discographies use release_group_status=website-default to match the website overview. Release rows carry status and edition metadata, release-groups include secondaryTypes, and recordings include firstReleaseDate when available.',
+    'Paginate entities linked to one parent MBID. Accepted parents by target: artist → area, recording, release, release-group, work; label → area, release; release-group → artist, release; release → area, artist, label, recording, release-group, track_artist; recording → artist, release, work; work → artist. track_artist enumerates releases crediting an artist on tracks but not at release level. Artist release-groups and release-group editions embed one upstream page in get_* lookups; use browse for the complete linked set. Recording browse returns identities; use musicbrainz_get_recording for work relationships and musicbrainz_get_release for ordered tracks. offset pages to any depth; totalCount is the exact filtered upstream total. Preserve supported type, status and release_group_status filters on continuation. For artist discographies use release_group_status=website-default to match the website overview. Release rows carry status, edition metadata and coverArt availability, release-groups include secondaryTypes, and recordings include firstReleaseDate and ISRCs when available.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   errors: [
@@ -497,6 +510,8 @@ export const browseEntitiesTool = tool('musicbrainz_browse_entities', {
         `- **${safeText(e.name)}**${e.disambiguation ? ` (${safeText(e.disambiguation)})` : ''}${meta ? ` — ${meta}` : ''} — ${e.mbid}`,
       );
       lines.push(...renderReleaseEdition(e));
+      if (e.coverArt) lines.push(`  - ${renderCoverArtStub(e.coverArt)}`);
+      if (e.isrcs) lines.push(`  - ISRCs: ${e.isrcs.map(safeText).join(', ')}`);
     }
     return [{ type: 'text', text: lines.join('\n') }];
   },

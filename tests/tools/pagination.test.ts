@@ -18,6 +18,29 @@ afterEach(() => {
 });
 
 describe('page limits', () => {
+  it.each([
+    [33136, 0, 5, '495 more matches within the 500-match search window. Call again with offset=5'],
+    [501, 497, 2, '1 more match within the 500-match search window. Call again with offset=499'],
+    [500, 0, 5, '495 more entities remain. Call again with offset=5'],
+    [499, 0, 5, '494 more entities remain. Call again with offset=5'],
+  ] as const)(
+    'counts reachable search matches for total %i offset %i shown %i',
+    async (total, offset, shown, detail) => {
+      const { pageNotice } = await import('@/mcp-server/tools/definitions/_pagination.js');
+      expect(
+        pageNotice(total, offset, shown, 5, 5, 'No matches', Math.min(5, 500 - offset)),
+      ).toContain(detail);
+    },
+  );
+
+  it('does not offer a continuation for empty or complete search pages', async () => {
+    const { pageNotice } = await import('@/mcp-server/tools/definitions/_pagination.js');
+    expect(pageNotice(500, 495, 5, 5, 5, 'No matches', 5)).toBeUndefined();
+    const empty = pageNotice(2000, 495, 0, 5, 5, 'No matches', 5);
+    expect(empty).toContain('empty page at offset=495');
+    expect(empty).not.toContain('Call again');
+  });
+
   it.each(['on', 'off'])(
     'keeps advertised and runtime limits consistent with %s',
     async (setting) => {

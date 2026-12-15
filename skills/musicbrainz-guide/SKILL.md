@@ -1,10 +1,10 @@
 ---
 name: musicbrainz-guide
-description: Resolve music identities and follow musicbrainz_* tools across discographies, editions, tracklists, recordings, compositions, credits, and artwork. Use for multi-step music metadata research, ISRC/ISWC/barcode resolution, or MusicBrainz Lucene queries.
+description: Resolve music identities and follow musicbrainz_* tools across discographies, editions, tracklists, recordings, compositions, credits, and artwork. Use for multi-step music metadata research, ISRC/ISWC/barcode or external URL resolution, or MusicBrainz Lucene queries.
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -25,7 +25,7 @@ Choose the entity before resolving its name:
 | Label | A music label | Label search, release label information, relationship targets |
 | Area | A geographic entity used as a browse parent | Area search, artist or label area references |
 
-`musicbrainz_lookup_identifier` resolves ISRCs to recordings, ISWCs to works, and barcodes to releases. Keep each returned MBID's entity type attached to it; identical UUID syntax does not make types interchangeable. Preserve identifiers as strings, including leading zeros.
+`musicbrainz_lookup_identifier` resolves ISRCs to recordings, ISWCs to works, barcodes to releases, and external URLs to linked entities. Keep each returned MBID's entity type attached to it; identical UUID syntax does not make types interchangeable. Preserve identifiers as strings, including leading zeros.
 
 Use an area MBID for `link.area`. Resolve a geographic name with area search, or reuse a known artist or label’s `areaId`. IPI/ISNI identify people or organizations, while a work's society attributes identify that composition in a society's catalog.
 
@@ -39,7 +39,7 @@ Use an area MBID for `link.area`. Resolve a geographic name with area search, or
 
 ## Core chain
 
-Resolve a name with `musicbrainz_search_entities`, or a supplied standard identifier with `musicbrainz_lookup_identifier`. Check the candidates, then call the matching `musicbrainz_get_*` tool. Follow returned MBIDs and typed relationships for the next hop; use `musicbrainz_browse_entities` when the task needs the linked set rather than a detail preview.
+Resolve a name with `musicbrainz_search_entities`, or a supplied identifier or URL with `musicbrainz_lookup_identifier`. Check the candidates, then call the matching `musicbrainz_get_*` tool. Follow returned MBIDs and typed relationships for the next hop; use `musicbrainz_browse_entities` when the task needs the linked set rather than a detail preview.
 
 ## Workflows
 
@@ -53,6 +53,8 @@ For a particular pressing, compare the returned catalog numbers, formats, barcod
 
 For a named track on an edition, start from `musicbrainz_get_release` and use the track's own artist credit. A release credit such as “Various Artists” does not identify the performer of each track. Follow its recording MBID to `musicbrainz_get_recording` for performance relationships, then the work relationship to `musicbrainz_get_work` for writers/composers, ISWCs, movements, or arrangements. A recording credit does not replace a missing edition-specific track credit, and the work's writer is not automatically its performer.
 
+For a track-by-track list of compositions, request `track_works: true` on each release page. One additional cached lookup covers all recordings on the page. Keep each performance with its track, including repeated recordings and medleys. An empty `works` list means no performances are listed. If the field is absent, leave the work unknown. Follow the work MBID for writers and ISWCs. For a list of recording IDs and ISRCs without track order, browse recordings by release.
+
 For performances of a composition, resolve the work, browse its recordings, and retrieve recording details where the question needs performance dates or relationship attributes. For classical parts, follow work targets and retain ordering keys and direction; do not sort movements by title or treat an arrangement as the same work without checking the relationship.
 
 For an engineer or producer’s credits, resolve the artist and request `credits=release` or `credits=recording` with `musicbrainz_get_artist`. Use `credit_types=producer|engineer|mix` to limit roles. Page the filtered results before reporting the artist’s credited catalog. For the reverse lookup, inspect the selected edition’s relationships for mastering, design, pressing, and label credits. Work relationships identify cataloged publishers, and recording relationships can identify a phonographic copyright credit.
@@ -63,7 +65,9 @@ For labels or artists in a named city, search `entityType=area` with a query suc
 
 ### Artwork and external identities
 
-Use `musicbrainz_get_cover_art` for the selected release's image URLs. Use group artwork only when representative artwork satisfies the task. Inspect full-archive availability and notices before treating an empty image page as no artwork.
+When comparing editions, look for `coverArt.front` on release browse rows if the task needs a front cover. An edition can have dozens of scans and no front image. Treat missing flags as unknown. Use `musicbrainz_get_cover_art` for the selected release's image URLs. Use group artwork only when representative artwork satisfies the task. Inspect full-archive availability and notices before treating an empty image page as no artwork.
+
+Starting from a Spotify track, Discogs page or Wikidata item, pass the public URL to `musicbrainz_lookup_identifier` with `id_type=url`. Read the relationship and target type before following the MBID. For example, Discogs master 21491 points to the *OK Computer* release group, while release 1348271 identifies a Japanese CD. A missing link says nothing about whether the music is cataloged. Try the canonical URL, then search by title and artist.
 
 Follow returned external links for cross-database identities. Keep the originating entity attached: an album group and one edition can link to different external records. Do not manufacture a Discogs identifier or Wikidata QID from a title match.
 

@@ -1,6 +1,6 @@
 <div align="center">
   <h1>@cyanheads/musicbrainz-mcp-server</h1>
-  <p><b>Search artists, releases, recordings, works, and labels; traverse relationships; resolve ISRC/ISWC/barcode; fetch cover art via MCP. STDIO or Streamable HTTP.</b>
+  <p><b>Search MusicBrainz artists, releases, recordings, works and labels. Follow credits and relationships, resolve ISRCs, ISWCs, barcodes and URLs, and find cover art via MCP over stdio or Streamable HTTP.</b>
   <div>10 Tools • 1 Entity Resource • 1 Skill</div>
   </p>
 </div>
@@ -13,7 +13,7 @@
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/musicbrainz-mcp-server/releases/latest/download/musicbrainz-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=musicbrainz-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvbXVzaWNicmFpbnotbWNwLXNlcnZlciJdfQ==) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22musicbrainz-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fmusicbrainz-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/musicbrainz-mcp-server/releases/latest/download/musicbrainz-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22musicbrainz-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fmusicbrainz-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
 
@@ -29,7 +29,7 @@
 
 ## Overview
 
-Open music metadata from MusicBrainz and the Cover Art Archive: artists, releases, recordings, works, and labels. Search by name, look up by MBID, ISRC, ISWC, or barcode, page through complete discographies, and fetch cover art.
+Open music metadata from MusicBrainz and the Cover Art Archive: artists, releases, recordings, works, and labels. Search by name, look up by MBID, ISRC, ISWC, barcode, or URL, page through complete discographies, and fetch cover art.
 
 ### Tools
 
@@ -38,11 +38,11 @@ Open music metadata from MusicBrainz and the Cover Art Archive: artists, release
 | `musicbrainz_search_entities` | Lucene search over one entity type, returning ranked MBIDs with relevance scores |
 | `musicbrainz_get_artist` | Artist profile: areas, IPI/ISNI, life span, discography, relationships, external links |
 | `musicbrainz_get_release_group` | Release-group (the album across its editions): types, first-release date, editions, cover-art availability |
-| `musicbrainz_get_release` | One edition: tracklist with artist credits, label and catalog number, barcode, packaging, external links |
+| `musicbrainz_get_release` | One edition with track credits, ISRCs, optional work links, label and catalog number, barcode, packaging, and external links |
 | `musicbrainz_get_recording` | Recording (one performance): length, ISRCs, releases it appears on, performer and production credits |
 | `musicbrainz_get_work` | Work (a composition): type, ISWCs, writers, movements, arrangements, and recordings |
 | `musicbrainz_get_label` | Label: area, IPI/ISNI, life span, label code, label relationships, external links |
-| `musicbrainz_lookup_identifier` | Resolve an ISRC, ISWC, or barcode to recordings, works, or releases |
+| `musicbrainz_lookup_identifier` | Resolve an ISRC, ISWC, barcode, or external URL to MusicBrainz entities |
 | `musicbrainz_browse_entities` | Page through every entity linked to a parent MBID |
 | `musicbrainz_get_cover_art` | Cover Art Archive images for a release or release-group |
 
@@ -64,7 +64,7 @@ The `get_*` tools provide normalized lookup views for tool-only clients. The ent
 
 - One `entityType` per call (`artist`, `release-group`, `release`, `recording`, `work`, `label`, `area`) and a Lucene `query` with field scoping (`artist:radiohead AND country:GB`); positive integer `limit` (default 25, values above 100 clamp to 100 with a notice), `offset` for paging
 - Returns the effective `offset` and upstream `totalCount`. Continuation uses `offset + rows returned`, including short pages. An empty page at or beyond a positive total reports exhaustion; an unexpectedly empty page before the total reports the discrepancy without suggesting a nonadvancing offset
-- Search exposes only the first 500 matches. A page crossing that boundary is shortened with a notice; offsets of 500 or more fail as `search_window_exceeded`. Narrow the query or browse a linked set to reach further matches; `totalCount` remains the full upstream count
+- Search exposes only the first 500 matches. `totalCount` includes every match, but the continuation counts only those left in the window. A page crossing the boundary is shortened with a notice. Offsets of 500 or more fail as `search_window_exceeded`. Narrow the query or browse a linked set to reach further matches.
 - Each hit carries `mbid`, `name`, and the raw 0–100 `score` in MusicBrainz order, plus type-specific fields such as `artistCredit`, `isrcs`, `iswcs`, and `length`. Release rows use `status` (Official, Bootleg, …); artist, release-group, work, label, and area subtypes use `type`. A whitespace-only query fails as `blank_query`
 - Release-group hits carry available `secondaryTypes`, and recording hits carry available `firstReleaseDate`. Area hits carry available ISO codes and immediate `partOf` parents. Pass the selected area MBID to browse as `link.area`.
 - Release search, release browse, and barcode lookup include available catalog numbers, labels, formats, track counts, barcode, packaging, release-group MBID, and release events. Compare these fields across candidates to identify a pressing.
@@ -94,6 +94,7 @@ The `get_*` tools provide normalized lookup views for tool-only clients. The ent
 - `mediaTotal` and `trackTotal` count all normalized media and track occurrences; upstream per-medium `trackCount` is preserved. `mediaOffset` identifies the window. When more media remain, `truncated`, `shown`, `cap`, and a notice give the next `media_offset`; empty end pages report exhaustion. The release resource retains the complete raw tracklist
 - `coverArt` is the availability stub from the release record; call `musicbrainz_get_cover_art` for image URLs
 - Tracks retain their own available `artistCredit` and `artistCreditString`, independently of release or recording credits. Edition `relationships` include artist and label credits such as mastering and pressing. `releaseEvents` preserves the available dates and countries for that edition.
+- Each track includes its recording’s `isrcs` when available. Set `track_works: true` to include performed works and their relationship attributes. A page with recording IDs needs one additional cached release lookup. Keep the flag on subsequent pages. An empty `works` array means MusicBrainz lists no performances for that recording. An omitted field leaves that question open. If the second lookup fails with `track_works_unavailable`, retry with `track_works: false` for the release alone.
 
 ---
 
@@ -126,7 +127,8 @@ The `get_*` tools provide normalized lookup views for tool-only clients. The ent
 
 - `id_type` `isrc` → recordings, `iswc` → works, `barcode` → releases; a barcode is UPC/EAN digits and returns up to 25 ranked matches, each with a `score`. The barcode result reports the upstream total and continuation guidance when more matches are available
 - ISRC accepts compact `GBAYE9701274` or printed `GB-AYE-97-01274`, ignoring case and surrounding whitespace. ISWC accepts `T-010.140.236-1` or `T0101402361`, with optional group punctuation, ignoring whitespace and case. Results echo the canonical compact ISRC or `T-DDD.DDD.DDD-C` ISWC; malformed codes fail before a request
-- `result.kind` (`recordings` | `works` | `releases`) names the arm that came back; failures are `invalid_identifier` or `identifier_not_found`
+- With `id_type: "url"`, pass a public HTTP(S) link as `value`. For example, `https://www.discogs.com/master/21491` resolves to the *OK Computer* release group. The server queries MusicBrainz without visiting the supplied URL. Use a canonical link without credentials or secrets. The server normalizes Spotify track share links, Discogs master and release slugs, and Wikidata item links. Other URLs must match the stored link exactly.
+- `result.kind` is `recordings`, `works`, `releases`, or `links`. For `links`, keep each entity’s `entityType`, `mbid`, `name`, and `relationshipType` together. Malformed identifiers fail as `invalid_identifier`. For `identifier_not_found`, the guidance distinguishes an unknown URL from a known URL without supported relationships.
 
 ---
 
@@ -135,7 +137,8 @@ The `get_*` tools provide normalized lookup views for tool-only clients. The ent
 - `target_type` plus exactly one parent MBID in `link`; `releaseGroup`/`release_group` alias `release-group`. Positive integer `limit` defaults to 25; values above 100 clamp to 100 with a notice. Set `MUSICBRAINZ_CLAMP_OVERSIZED_LIMITS=off` to enforce maximum 100 for both search and browse
 - Reports upstream `totalCount`; while more remain, `truncated` is set and a nonempty page gives the next `offset` using actual rows returned. Empty pages distinguish zero linked entities, exhaustion, and an unexpected empty page before the total. Clamp and paging guidance share one notice. Release rows use `status`; other entities use `type`
 - A missing, extra, or malformed link fails as `invalid_link`, an unknown parent as `entity_not_found`. For ordered tracks of an edition use `musicbrainz_get_release`
-- Rows retain available release-group `secondaryTypes` and recording `firstReleaseDate`. `Album` alone does not distinguish studio albums from live albums or compilations
+- Recording rows include available `isrcs` and `firstReleaseDate`. Release-group rows include available `secondaryTypes`. An album can be live or a compilation.
+- Compare release rows’ `coverArt` flags before fetching images. MusicBrainz supplies these with the edition. An edition can have scans without a front cover. Missing availability stays unknown.
 - Optional `type` and `status` filters accept pipe-separated values with case and surrounding token whitespace normalized, echoed as `type`/`status`. Primary types union; primary and secondary categories intersect. Release-group-by-artist requires every supplied secondary type. Empty optional filters are ignored; unsupported target/parent combinations and invalid tokens fail as `invalid_filter` before fetching
 - `type` is supported for release-groups by artist, and releases by artist, label, recording, or `track_artist`. `status` is supported for those release parents plus release-group. Area browse supports neither filter. Preserve applied filters when paging
 - `link.track_artist` finds releases crediting an artist on tracks but not in the release credit. Resolve an area by name with `musicbrainz_search_entities` or use a returned `areaId`.
@@ -165,7 +168,7 @@ The `get_*` tools provide normalized lookup views for tool-only clients. The ent
 - `entity_type` is `artist`, `release-group`, `release`, `recording`, `work`, or `label`; returns the raw MusicBrainz record as `application/json`
 - Fetches the same default linked data as the matching `get_*` tool; failures are `invalid_mbid` and `entity_not_found`
 - Work JSON includes raw work-to-work relationships and keeps the first 25 recording relationships; `recordingRelationshipSummary` gives the exact recording count and whether any were cut
-- Recording JSON carries the same `releaseAppearanceSummary` as the recording tool without changing cached raw data. Release JSON retains every medium and track; the tool's media window does not apply to resources
+- Recording JSON carries the same `releaseAppearanceSummary` as the recording tool without changing cached raw data. Release JSON retains every medium and track, including available recording ISRCs, regardless of the tool’s media window
 
 ## Features
 
@@ -176,7 +179,7 @@ MusicBrainz-specific:
 - Keyless client for the MusicBrainz Web Service v2 and the Cover Art Archive. Every request carries the descriptive `User-Agent` MusicBrainz requires, `musicbrainz-mcp-server/<version> ( <contact> )`, with `MUSICBRAINZ_CONTACT` as the contact
 - Entities are addressed by MBID (a hyphenated UUID); uppercase and surrounding whitespace are normalized. Malformed or all-zero IDs fail as `invalid_mbid` (`invalid_link` for browse); a well-formed unknown ID fails as `entity_not_found`
 - MusicBrainz calls are held to ~1 request/second across all clients of an instance, so long browse runs take a while
-- Lookups fold discography, relationships, tracklists, and external links into one request; responses are cached (24 h by default) and transient upstream errors are retried with backoff
+- Default MusicBrainz lookups include linked data in one request. Optional track works use a separate release lookup. Responses are cached for 24 hours by default and transient upstream errors are retried with backoff
 
 Agent-friendly output:
 
@@ -230,9 +233,17 @@ No API key or account is required. Set `MUSICBRAINZ_CONTACT` to your own email o
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
 | `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
+| `LOGS_DIR` | Directory for log files (Node.js only). A relative path resolves against the application root, which for an installed server is the server package's own directory. | `<app-root>/logs` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for the full list of optional overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`. Any value of `DO_NOT_TRACK` other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown. It includes tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 

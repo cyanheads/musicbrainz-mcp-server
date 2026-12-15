@@ -48,6 +48,24 @@ export const MBID_EXAMPLE = 'a74b1b7f-71a5-4011-9441-d0b5e4122711';
 /** Discovery-only pattern; service validation preserves the typed domain error contract. */
 export const MbidInput = z.string().meta({ pattern: MBID_PATTERN });
 
+/** Keep the complete release resource and paged tool on the same WS/2 cache key. */
+export const RELEASE_INCLUDES = [
+  'recordings',
+  'artist-credits',
+  'labels',
+  'release-groups',
+  'url-rels',
+  'artist-rels',
+  'label-rels',
+  'isrcs',
+];
+
+/** Only recordings with assigned codes expose ISRCs in track and browse rows. */
+export const RecordingIsrcsSchema = z
+  .array(z.string())
+  .optional()
+  .describe('Recording ISRCs in MusicBrainz order. Omitted when none are supplied.');
+
 // ─── Zod sub-schemas (described, including nested array-item objects) ─────────
 
 export const MbidScore = z.number().describe('Lucene relevance score, 0–100 (100 = exact match).');

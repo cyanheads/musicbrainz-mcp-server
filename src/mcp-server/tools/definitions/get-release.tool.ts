@@ -9,7 +9,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getMusicBrainzService } from '@/services/musicbrainz/musicbrainz-service.js';
-import type { RawRelease } from '@/services/musicbrainz/types.js';
+import type { RawRelation, RawRelease } from '@/services/musicbrainz/types.js';
 import {
   ArtistCreditSchema,
   artistCreditString,
@@ -22,6 +22,8 @@ import {
   normalizeArtistCredits,
   normalizeCoverArtStub,
   normalizeRelations,
+  RELEASE_INCLUDES,
+  RecordingIsrcsSchema,
   RelationSchema,
   renderArtistCredits,
   renderCoverArtStub,
@@ -38,6 +40,52 @@ import {
   renderReleaseEvents,
 } from './release-edition.js';
 
+const TrackWorkSchema = z
+  .object({
+    mbid: z
+      .string()
+      .describe('Work MBID. Follow with musicbrainz_get_work for writers and identifiers.'),
+    title: z.string().describe('Work title.'),
+    attributes: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Performance modifiers in upstream order, such as cover or instrumental. Omitted when empty.',
+      ),
+  })
+  .describe('One performance relationship from the recording to a work.');
+
+/** A missing target makes the list unknown, even if other performances are complete. */
+function performedWorks(relations: RawRelation[]) {
+  const works: z.infer<typeof TrackWorkSchema>[] = [];
+  for (const relation of relations) {
+    if (relation.type && relation.type !== 'performance') continue;
+    if (relation['target-type'] && relation['target-type'] !== 'work') continue;
+    const { work, attributes } = relation;
+    if (!relation.type || !relation['target-type'] || !work?.id || !work.title) return;
+    works.push({
+      mbid: work.id,
+      title: work.title,
+      ...(attributes?.length ? { attributes } : {}),
+    });
+  }
+  return works;
+}
+
+/** A release may repeat the same recording. Index its relationships once, in WS/2 order. */
+function worksByRecording(release: RawRelease) {
+  const index = new Map<string, z.infer<typeof TrackWorkSchema>[]>();
+  for (const medium of release.media ?? []) {
+    for (const { recording } of medium.tracks ?? []) {
+      if (!recording?.id || !Array.isArray(recording.relations) || index.has(recording.id))
+        continue;
+      const works = performedWorks(recording.relations);
+      if (works) index.set(recording.id, works);
+    }
+  }
+  return index;
+}
+
 const TrackSchema = z
   .object({
     position: z.number().optional().describe('Track position on the medium. Omitted when absent.'),
@@ -51,6 +99,13 @@ const TrackSchema = z
       .string()
       .optional()
       .describe('Recording MBID — chain to musicbrainz_get_recording. Omitted when absent.'),
+    isrcs: RecordingIsrcsSchema,
+    works: z
+      .array(TrackWorkSchema)
+      .optional()
+      .describe(
+        'Performed works in relationship order. Empty when no performances are listed. Omitted when track_works is off or relationship data is unavailable.',
+      ),
     artistCredit: z
       .array(ArtistCreditSchema)
       .optional()
@@ -89,7 +144,7 @@ const MediumSchema = z
 export const getReleaseTool = tool('musicbrainz_get_release', {
   title: 'musicbrainz-mcp-server: get release',
   description:
-    'One edition by MBID: ordered media with tracks, track-specific artist credits when supplied, lengths and recording MBIDs, label + catalog number, barcode, release dates and countries, packaging, text representation, artist and label catalog relationships, external links, and a cover-art availability stub. media_offset (default 0) and media_limit (default 20, no maximum) select whole media after normalization; mediaTotal and trackTotal describe the full release. Follow the notice to retrieve remaining media. The release resource retains the complete raw tracklist. Track lengths are m:ss. For image URLs, call musicbrainz_get_cover_art.',
+    'One edition by MBID: ordered media with tracks, track-specific artist credits when supplied, lengths, recording MBIDs and ISRCs, label + catalog number, barcode, release dates and countries, packaging, text representation, artist and label catalog relationships, external links, and a cover-art availability stub. media_offset (default 0) and media_limit (default 20, no maximum) select whole media in release order. Set track_works=true for performed works and attributes via one additional cached lookup; mediaTotal and trackTotal describe the full release. Follow the notice to retrieve remaining media. The release resource retains the complete raw tracklist. Track lengths are m:ss. For image URLs, call musicbrainz_get_cover_art.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   errors: [
@@ -106,6 +161,14 @@ export const getReleaseTool = tool('musicbrainz_get_release', {
       recovery:
         'No release exists with that MBID. Verify the ID, or search by title with musicbrainz_search_entities.',
     },
+    {
+      reason: 'track_works_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'MusicBrainz returned the release but rejected the separate work lookup.',
+      recovery:
+        'Retry with track_works=false for the release alone, or request the works again later.',
+      retryable: false,
+    },
   ],
 
   input: z.object({
@@ -118,6 +181,12 @@ export const getReleaseTool = tool('musicbrainz_get_release', {
       .min(0)
       .default(0)
       .describe('Zero-based medium offset in release order (default 0).'),
+    track_works: z
+      .boolean()
+      .default(false)
+      .describe(
+        'Include performed works and relationship attributes for each track (default false). Uses one additional cached release lookup for a page with recordings.',
+      ),
     media_limit: z
       .number()
       .int()
@@ -209,17 +278,7 @@ export const getReleaseTool = tool('musicbrainz_get_release', {
       raw = await service.lookup<RawRelease>(
         'release',
         input.mbid,
-        {
-          inc: [
-            'recordings',
-            'artist-credits',
-            'labels',
-            'release-groups',
-            'url-rels',
-            'artist-rels',
-            'label-rels',
-          ],
-        },
+        { inc: RELEASE_INCLUDES },
         ctx,
         { signal: ctx.signal },
       );
@@ -232,16 +291,42 @@ export const getReleaseTool = tool('musicbrainz_get_release', {
       throw error;
     }
 
+    const media = raw.media ?? [];
+    const selected = media.slice(input.media_offset, input.media_offset + input.media_limit);
+    let works: ReturnType<typeof worksByRecording> | undefined;
+    if (
+      input.track_works &&
+      selected.some((medium) => medium.tracks?.some((track) => track.recording?.id))
+    ) {
+      try {
+        // Adding recording-level-rels to the main read would expand every artist, URL and label relationship on every track.
+        const linked = await service.lookup<RawRelease>(
+          'release',
+          input.mbid,
+          { inc: ['recordings', 'recording-level-rels', 'work-rels'] },
+          ctx,
+          { signal: ctx.signal },
+        );
+        works = worksByRecording(linked);
+      } catch (error: unknown) {
+        ctx.signal.throwIfAborted();
+        if (classifyMbidError(error))
+          throw ctx.fail('track_works_unavailable', undefined, { mbid: input.mbid });
+        throw error;
+      }
+    }
+
     const credits = normalizeArtistCredits(raw['artist-credit']);
     const { relationships, externalLinks } = normalizeRelations(raw.relations);
     const releaseEvents = mapReleaseEvents(raw);
-    const media = (raw.media ?? []).map((m) => ({
+    const page = selected.map((m) => ({
       ...(typeof m.position === 'number' ? { position: m.position } : {}),
       ...(m.format ? { format: m.format } : {}),
       ...(m.title ? { title: m.title } : {}),
       ...(typeof m['track-count'] === 'number' ? { trackCount: m['track-count'] } : {}),
       tracks: (m.tracks ?? []).map((t) => {
         const length = formatDuration(t.length ?? t.recording?.length);
+        const performances = t.recording?.id ? works?.get(t.recording.id) : undefined;
         const trackCredits =
           t['artist-credit'] === undefined ? undefined : normalizeArtistCredits(t['artist-credit']);
         return {
@@ -250,6 +335,8 @@ export const getReleaseTool = tool('musicbrainz_get_release', {
           title: t.title ?? t.recording?.title ?? '',
           ...(length ? { length } : {}),
           ...(t.recording?.id ? { recordingId: t.recording.id } : {}),
+          ...(t.recording?.isrcs?.length ? { isrcs: t.recording.isrcs } : {}),
+          ...(performances ? { works: performances } : {}),
           ...(trackCredits ? { artistCredit: trackCredits } : {}),
           ...(trackCredits?.length ? { artistCreditString: artistCreditString(trackCredits) } : {}),
         };
@@ -257,13 +344,12 @@ export const getReleaseTool = tool('musicbrainz_get_release', {
     }));
 
     const mediaTotal = media.length;
-    const trackTotal = media.reduce((total, medium) => total + medium.tracks.length, 0);
-    const page = media.slice(input.media_offset, input.media_offset + input.media_limit);
+    const trackTotal = media.reduce((total, medium) => total + (medium.tracks?.length ?? 0), 0);
     const nextOffset = input.media_offset + page.length;
     if (page.length > 0 && nextOffset < mediaTotal) {
       ctx.enrich({ truncated: true, shown: page.length, cap: input.media_limit });
       ctx.enrich.notice(
-        `Showing ${page.length} of ${mediaTotal} media at media_offset=${input.media_offset}. Continue with musicbrainz_get_release (mbid=${raw.id}, media_offset=${nextOffset}, media_limit=${input.media_limit}).`,
+        `Showing ${page.length} of ${mediaTotal} media at media_offset=${input.media_offset}. Continue with musicbrainz_get_release (mbid=${raw.id}, media_offset=${nextOffset}, media_limit=${input.media_limit}${input.track_works ? ', track_works=true' : ''}).`,
       );
     } else if (page.length === 0) {
       ctx.enrich.notice(
@@ -341,6 +427,13 @@ export const getReleaseTool = tool('musicbrainz_get_release', {
           `- ${posLabel || (t.number ? safeText(t.number) : '?')}${num}. ${safeText(t.title)}${t.artistCreditString ? ` — ${safeText(t.artistCreditString)}` : ''}${t.length ? ` (${t.length})` : ''}${t.recordingId ? ` — ${t.recordingId}` : ''}`,
         );
         if (t.artistCredit?.length) lines.push(...renderArtistCredits(t.artistCredit, 'track'));
+        if (t.isrcs) lines.push(`  - ISRCs: ${t.isrcs.map(safeText).join(', ')}`);
+        if (t.works?.length === 0) lines.push('  - Works: none listed');
+        for (const work of t.works ?? []) {
+          lines.push(
+            `  - Work: ${safeText(work.title)} (${work.mbid})${work.attributes ? ` — ${work.attributes.map(safeText).join(', ')}` : ''}`,
+          );
+        }
       }
     }
     lines.push(...renderRelationships(result.relationships));

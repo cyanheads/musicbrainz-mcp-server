@@ -7,6 +7,9 @@ import { parseConfig } from '@cyanheads/mcp-ts-core/config';
 import { createCounter } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
 
+/** MusicBrainz limits full-text search to the first 500 matches. Browse is unrestricted. */
+export const SEARCH_WINDOW = 500;
+
 const clamped = createCounter(
   'musicbrainz.limit.clamped',
   'Oversized page limits clamped to the MusicBrainz maximum',
@@ -46,10 +49,12 @@ export function pageNotice(
   searchLimit?: number,
 ): string | undefined {
   const notices: string[] = [];
+  const next = offset + shown;
+  const windowed = searchLimit !== undefined && total > SEARCH_WINDOW;
   if (requested > applied) notices.push(`Requested limit ${requested} was clamped to ${applied}.`);
   if (searchLimit !== undefined && searchLimit < applied) {
     notices.push(
-      `The search window reduced this page limit to ${searchLimit} (500 matches maximum).`,
+      `The search window reduced this page limit to ${searchLimit} (${SEARCH_WINDOW} matches maximum).`,
     );
   }
   if (total === 0) notices.push(emptyNotice);
@@ -59,15 +64,16 @@ export function pageNotice(
         ? `This page is exhausted: offset=${offset} is at or beyond the total of ${total}. Request a lower offset to retrieve matches.`
         : `MusicBrainz returned an empty page at offset=${offset} despite reporting ${total} total entities. Retry later or verify the query; no advancing continuation offset is available.`,
     );
-  } else if (searchLimit !== undefined && offset + shown >= 500 && offset + shown < total) {
+  } else if (windowed && next >= SEARCH_WINDOW) {
     notices.push(
-      'The 500-match search window is exhausted. Narrow the query or use musicbrainz_browse_entities for complete linked sets.',
+      `The ${SEARCH_WINDOW}-match search window is exhausted. Narrow the query or use musicbrainz_browse_entities for complete linked sets.`,
     );
-  } else if (offset + shown < total) {
-    const remaining = total - offset - shown;
-    notices.push(
-      `${remaining} more entities remain. Call again with offset=${offset + shown} to continue paging.`,
-    );
+  } else if (next < total) {
+    const remaining = (windowed ? SEARCH_WINDOW : total) - next;
+    const detail = windowed
+      ? `${remaining} more ${remaining === 1 ? 'match' : 'matches'} within the ${SEARCH_WINDOW}-match search window`
+      : `${remaining} more entities remain`;
+    notices.push(`${detail}. Call again with offset=${next} to continue paging.`);
   }
   return notices.length ? notices.join(' ') : undefined;
 }

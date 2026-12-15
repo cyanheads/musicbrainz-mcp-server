@@ -5,22 +5,15 @@
  * a response cache keyed on the full request (MBIDs are stable, data changes
  * slowly), and `withRetry` backoff over the full fetch + parse pipeline.
  *
- * Three access modes, one method each: `search` (Lucene text → ranked MBIDs),
- * `lookup` (MBID + `inc` → one entity with linked sub-resources folded in),
- * `browse` (complete linked-set enumeration with deep pagination), plus
- * `resolveIdentifier` (ISRC/ISWC/barcode → entities). Uses the init/accessor pattern.
+ * Supports search (including barcode filters), lookup by MBID, browse and
+ * dedicated ISRC, ISWC and external URL lookups.
  * @module services/musicbrainz/musicbrainz-service
  */
 
 import { createHash } from 'node:crypto';
 
 import type { Context } from '@cyanheads/mcp-ts-core';
-import {
-  JsonRpcErrorCode,
-  McpError,
-  serviceUnavailable,
-  validationError,
-} from '@cyanheads/mcp-ts-core/errors';
+import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import {
   fetchWithTimeout,
   logger,
@@ -29,6 +22,7 @@ import {
 } from '@cyanheads/mcp-ts-core/utils';
 
 import { getServerConfig } from '@/config/server-config.js';
+import { rethrowUpstreamError } from '@/services/rethrow-upstream-error.js';
 import { normalizeMbid } from './mbid.js';
 import { RateLimiter } from './rate-limiter.js';
 import type {
@@ -41,6 +35,9 @@ import type {
   SearchEntityType,
   SearchEnvelope,
 } from './types.js';
+import { parseUrlRelations, URL_TARGETS } from './url-relations.js';
+
+const URL_INCLUDES = URL_TARGETS.map((type) => `${type}-rels`).join('+');
 
 /**
  * Build a `ctx.state`-safe cache key from a request path. The storage key
@@ -125,7 +122,7 @@ export class MusicBrainzService {
       `/${type}?${search.toString()}`,
       ctx,
       options,
-      (envelope) => this.validateCount(envelope.count),
+      { validate: (envelope) => this.validateCount(envelope.count) },
     );
   }
 
@@ -158,7 +155,9 @@ export class MusicBrainzService {
     });
     if (target === 'release') {
       search.set('inc', 'artist-credits+labels+media+release-groups');
-    } else if (target === 'release-group' || target === 'recording') {
+    } else if (target === 'recording') {
+      search.set('inc', 'artist-credits+isrcs');
+    } else if (target === 'release-group') {
       search.set('inc', 'artist-credits');
     }
     if (params.type) search.set('type', params.type);
@@ -170,7 +169,7 @@ export class MusicBrainzService {
       `/${target}?${search.toString()}`,
       ctx,
       options,
-      (envelope) => this.validateCount(envelope[`${target}-count`]),
+      { validate: (envelope) => this.validateCount(envelope[`${target}-count`]) },
     );
   }
 
@@ -217,6 +216,12 @@ export class MusicBrainzService {
     );
   }
 
+  /** Look up the resource as data on WS/2. Never dereference it or follow redirects. */
+  resolveUrl(resource: string, ctx: Context, options?: CallOptions) {
+    const search = new URLSearchParams({ resource, inc: URL_INCLUDES, fmt: 'json' });
+    return this.request(`/url?${search}`, ctx, options, { decode: parseUrlRelations });
+  }
+
   /** Pluralized array key for an entity type — for handlers reading search/browse envelopes. */
   static pluralKey<T extends SearchEntityType>(type: T): (typeof ENTITY_PLURAL)[T] {
     return ENTITY_PLURAL[type];
@@ -238,13 +243,17 @@ export class MusicBrainzService {
     path: string,
     ctx: Context,
     options?: CallOptions,
-    validate?: (result: T) => void,
+    policy: { validate?: (result: T) => void; decode?: (raw: unknown) => T } = {},
   ): Promise<T> {
+    const resourceLookup = path.startsWith('/url?');
+    const diagnosticPath = resourceLookup ? '/url' : path;
+    options?.signal?.throwIfAborted();
     const key = cacheKey('mb', path);
     if (this.cacheTtlSeconds > 0) {
       const cached = await ctx.state.get<T>(key);
+      options?.signal?.throwIfAborted();
       if (cached !== null) {
-        ctx.log.debug('MusicBrainz cache hit', { path });
+        ctx.log.debug('MusicBrainz cache hit', { path: diagnosticPath });
         return cached;
       }
     }
@@ -257,34 +266,36 @@ export class MusicBrainzService {
     const timeoutMs = Math.min(options?.timeoutMs ?? this.timeoutMs, this.timeoutMs);
     const maxRetries = Math.min(options?.maxRetries ?? this.maxRetries, this.maxRetries);
 
-    let result: T;
+    let raw: T;
     try {
-      result = await withRetry<T>(
-        () =>
+      raw = await withRetry<T>(
+        ({ signal }) =>
           this.limiter.schedule(async () => {
             const response = await fetchWithTimeout(url, timeoutMs, reqCtx, {
               headers: { 'User-Agent': this.userAgent, Accept: 'application/json' },
-              ...(options?.signal && { signal: options.signal }),
+              signal,
+              // Error bodies may reflect the entire resource, including query secrets.
+              ...(resourceLookup && { redirect: 'manual', errorBodyLimit: 0 }),
             });
             const text = await response.text();
-            return this.parse<T>(text, path);
-          }, options?.signal),
+            return this.parse<T>(text, diagnosticPath);
+          }, signal),
         {
           operation: 'musicbrainzRequest',
           context: reqCtx,
           baseDelayMs: 1500, // rate-limited tier — 503 carries Retry-After
           maxRetries,
+          ...(resourceLookup && { deadlineMs: 50_000 }),
           ...(options?.signal && { signal: options.signal }),
         },
       );
     } catch (error: unknown) {
-      if (error instanceof McpError && error.code === JsonRpcErrorCode.InvalidParams) {
-        throw validationError(error.message, error.data, { cause: error });
-      }
-      throw error;
+      rethrowUpstreamError(error);
     }
 
-    validate?.(result);
+    options?.signal?.throwIfAborted();
+    const result = policy.decode ? policy.decode(raw) : raw;
+    policy.validate?.(result);
     if (this.cacheTtlSeconds > 0) {
       await ctx.state.set(key, result, { ttl: this.cacheTtlSeconds });
     }
@@ -311,7 +322,8 @@ export class MusicBrainzService {
       throw serviceUnavailable(
         'MusicBrainz returned a malformed JSON response.',
         { reason: 'musicbrainz_malformed_json', path },
-        { cause: error },
+        // SyntaxError messages can quote a fragment of the supplied resource.
+        path === '/url' ? undefined : { cause: error },
       );
     }
   }

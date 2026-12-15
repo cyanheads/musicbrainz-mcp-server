@@ -23,7 +23,7 @@ import type {
   RawWork,
   SearchEntityType,
 } from '@/services/musicbrainz/types.js';
-import { applyPageLimit, PageLimit, pageNotice } from './_pagination.js';
+import { applyPageLimit, PageLimit, pageNotice, SEARCH_WINDOW } from './_pagination.js';
 import { artistCreditString, formatDuration, normalizeArtistCredits, safeText } from './_shared.js';
 import {
   mapReleaseEdition,
@@ -248,6 +248,7 @@ export const searchEntitiesTool = tool('musicbrainz_search_entities', {
     },
   ],
 
+  inputAliases: { entity: 'entityType', type: 'entityType' },
   input: z.object({
     entityType: z.enum(ENTITY_TYPES).describe('Which entity type to search.'),
     query: z
@@ -296,7 +297,7 @@ export const searchEntitiesTool = tool('musicbrainz_search_entities', {
     if (input.query.trim().length === 0) {
       throw ctx.fail('blank_query', 'The search query is blank — it contains only whitespace.');
     }
-    if (input.offset >= 500) {
+    if (input.offset >= SEARCH_WINDOW) {
       throw ctx.fail(
         'search_window_exceeded',
         'MusicBrainz search exposes only the first 500 matches.',
@@ -304,7 +305,7 @@ export const searchEntitiesTool = tool('musicbrainz_search_entities', {
     }
     const service = getMusicBrainzService();
     const applied = applyPageLimit(input.limit, 'musicbrainz_search_entities', ctx);
-    const limit = Math.min(applied, 500 - input.offset);
+    const limit = Math.min(applied, SEARCH_WINDOW - input.offset);
     const envelope = await service.search(
       input.entityType,
       input.query,

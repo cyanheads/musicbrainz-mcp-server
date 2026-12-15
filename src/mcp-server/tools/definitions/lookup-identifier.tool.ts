@@ -1,7 +1,7 @@
 /**
  * @fileoverview musicbrainz_lookup_identifier — resolve a standard identifier to
  * MusicBrainz entities without a name search: the deterministic path when you
- * already hold an ID. ISRC → recordings, ISWC → works, barcode → releases. The
+ * already hold an ID. ISRC → recordings, ISWC → works, barcode → releases, URL → links. The
  * output is a discriminated union on the resolved entity type, so the agent knows
  * what it is holding.
  * @module mcp-server/tools/definitions/lookup-identifier.tool
@@ -11,6 +11,8 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { getMusicBrainzService } from '@/services/musicbrainz/musicbrainz-service.js';
 import type { RawRecording, RawRelease, RawWork } from '@/services/musicbrainz/types.js';
+import { canonicalUrl } from '@/services/musicbrainz/url-identifier.js';
+import { URL_TARGETS } from '@/services/musicbrainz/url-relations.js';
 import { artistCreditString, formatDuration, normalizeArtistCredits, safeText } from './_shared.js';
 import {
   mapReleaseEdition,
@@ -21,7 +23,7 @@ import {
 const BARCODE_LIMIT = 25;
 
 /**
- * Classify an upstream error from a dedicated ISRC/ISWC endpoint: a malformed
+ * Classify an upstream error from a dedicated ISRC/ISWC/URL endpoint: a malformed
  * identifier returns HTTP 400 (`ValidationError`); a well-formed-but-unknown one
  * returns 404 (`NotFound`). Returns the contract reason or `null` (transient
  * failures bubble). The handler branches on the result and throws
@@ -73,35 +75,38 @@ const ReleaseHitSchema = z
 export const lookupIdentifierTool = tool('musicbrainz_lookup_identifier', {
   title: 'musicbrainz-mcp-server: lookup identifier',
   description:
-    'Resolve a standard identifier to MusicBrainz entities without a name search — the deterministic path when you already hold an ID. id_type=isrc → recordings (a recording-level code, often shared by several recordings); id_type=iswc → works (a composition-level code); id_type=barcode → releases (UPC/EAN digits; spaces and hyphens are ignored). ISRC and ISWC hit dedicated exact endpoints. Barcode is a ranked Lucene search filter and returns up to 25 editions with the upstream total. Follow the notice into musicbrainz_search_entities for more. The output kind field tells you which entity type came back.',
+    'Resolve an identifier without a name search. Exact endpoints map id_type=isrc to recordings (several can share one code) and id_type=iswc to works (compositions). id_type=barcode searches releases by UPC/EAN digits, ignoring spaces and hyphens. This ranked Lucene search returns up to 25 editions with the upstream total. Follow the notice into musicbrainz_search_entities for more. id_type=url returns links to all supported entities in source order. The server sends the URL to MusicBrainz and never visits it. Read result.kind for the match set.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   errors: [
     {
       reason: 'identifier_not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'The identifier is well-formed but resolves to zero entities.',
+      when: 'The identifier is unknown or a known URL has no supported relationships.',
       recovery:
-        'No entity carries that identifier. Check the value, or search by name with musicbrainz_search_entities.',
+        'Check the value, use the canonical URL for a link, or search by name with musicbrainz_search_entities.',
     },
     {
       reason: 'invalid_identifier',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The ISRC/ISWC fails its accepted grammar locally or the dedicated endpoint rejects it with HTTP 400, or the barcode contains anything other than digits once spaces and hyphens are removed.',
+      when: 'The ISRC, ISWC, barcode or URL is malformed, the URL includes credentials or uses another scheme, or the dedicated endpoint rejects the identifier with HTTP 400.',
       recovery:
-        'ISRC accepts CCXXXYYNNNNN or CC-XXX-YY-NNNNN (e.g. USRC17607839), ignoring case and surrounding whitespace. ISWC accepts T plus ten digits, with optional hyphen after T, optional dots between three-digit groups, and optional hyphen/dot before the check digit; whitespace and case are ignored (e.g. T-010.140.236-1 or T0101402361). A barcode is UPC/EAN digits (e.g. 075678164125 — spaces and hyphens ignored, wildcards rejected). Verify the format; check digits are not repaired.',
+        'ISRC accepts CCXXXYYNNNNN or CC-XXX-YY-NNNNN (e.g. USRC17607839), ignoring case and surrounding whitespace. ISWC accepts T plus ten digits, with optional hyphen after T, optional dots between three-digit groups, and optional hyphen/dot before the check digit. Whitespace and case are ignored (e.g. T-010.140.236-1 or T0101402361). A barcode is UPC/EAN digits (e.g. 075678164125 — spaces and hyphens ignored, wildcards rejected). Verify the format. Check digits are not repaired. Use an absolute HTTP(S) URL without credentials.',
     },
   ],
 
+  inputAliases: { id: 'value', identifier: 'value', type: 'id_type' },
   input: z.object({
     id_type: z
-      .enum(['isrc', 'iswc', 'barcode'])
-      .describe('Which standard identifier: isrc (recording), iswc (work), or barcode (release).'),
+      .enum(['isrc', 'iswc', 'barcode', 'url'])
+      .describe(
+        'Choose isrc (recording), iswc (work), barcode (release) or url (linked entities).',
+      ),
     value: z
       .string()
       .min(1)
       .describe(
-        'ISRC: compact CCXXXYYNNNNN or grouped CC-XXX-YY-NNNNN (e.g. GBAYE9701274 or GB-AYE-97-01274), case-insensitive with surrounding whitespace. ISWC: T plus ten digits, optional hyphen after T, optional dots between three-digit groups, optional hyphen/dot before the check digit (e.g. T-010.140.236-1 or T0101402361); whitespace and case are ignored. Echoes canonical uppercase ISRC or T-DDD.DDD.DDD-C ISWC. Barcode: UPC/EAN digits, e.g. 075678164125; spaces and hyphens are ignored, other characters rejected.',
+        'ISRC accepts compact CCXXXYYNNNNN or grouped CC-XXX-YY-NNNNN (e.g. GBAYE9701274 or GB-AYE-97-01274), case-insensitive with surrounding whitespace. ISWC accepts T plus ten digits, optional hyphen after T, optional dots between three-digit groups, optional hyphen/dot before the check digit (e.g. T-010.140.236-1 or T0101402361). Whitespace and case are ignored. Echoes canonical uppercase ISRC or T-DDD.DDD.DDD-C ISWC. Barcode accepts UPC/EAN digits, e.g. 075678164125, ignoring spaces and hyphens only. Use a public HTTP(S) URL without credentials or secrets. Matching is exact after HTTPS normalization for Spotify tracks, Discogs releases and masters, and Wikidata items, removal of Spotify track si parameters and removal of Discogs title slugs.',
       )
       .meta({
         examples: [
@@ -110,6 +115,7 @@ export const lookupIdentifierTool = tool('musicbrainz_lookup_identifier', {
           'T-010.140.236-1',
           'T0101402361',
           '075678164125',
+          'https://www.wikidata.org/wiki/Q44190',
         ],
       }),
   }),
@@ -146,8 +152,32 @@ export const lookupIdentifierTool = tool('musicbrainz_lookup_identifier', {
               .describe('Releases carrying this barcode (ranked).'),
           })
           .describe('Barcode result arm: releases carrying the barcode.'),
+        z
+          .object({
+            kind: z.literal('links').describe('URL resolved to linked entities.'),
+            identifier: z.string().describe('Canonical URL sent to MusicBrainz.'),
+            entities: z
+              .array(
+                z
+                  .object({
+                    entityType: z.enum(URL_TARGETS).describe('MusicBrainz target type.'),
+                    mbid: z
+                      .string()
+                      .describe(
+                        'Linked entity MBID. Use area IDs with browse link.area or other IDs with the matching get tool.',
+                      ),
+                    name: z.string().describe('Entity name or title.'),
+                    relationshipType: z.string().describe('MusicBrainz relationship to this URL.'),
+                  })
+                  .describe('One URL relationship.'),
+              )
+              .describe('All supported relationships in source order.'),
+          })
+          .describe('URL result arm with linked MusicBrainz entities.'),
       ])
-      .describe('The resolved entities, discriminated by `kind` (recordings | works | releases).'),
+      .describe(
+        'The resolved entities, discriminated by `kind` (recordings | works | releases | links).',
+      ),
   }),
 
   enrichment: {
@@ -158,8 +188,43 @@ export const lookupIdentifierTool = tool('musicbrainz_lookup_identifier', {
   },
 
   async handler(input, ctx) {
-    ctx.log.info('musicbrainz_lookup_identifier', { id_type: input.id_type, value: input.value });
+    ctx.log.info('musicbrainz_lookup_identifier', { id_type: input.id_type });
     const service = getMusicBrainzService();
+
+    if (input.id_type === 'url') {
+      const identifier = canonicalUrl(input.value);
+      if (!identifier)
+        throw ctx.fail(
+          'invalid_identifier',
+          'Expected an absolute HTTP(S) URL without credentials.',
+        );
+      let entities: Awaited<ReturnType<typeof service.resolveUrl>>;
+      try {
+        entities = await service.resolveUrl(identifier, ctx, { signal: ctx.signal });
+      } catch (error: unknown) {
+        const reason = classifyIdentifierError(error);
+        if (reason === 'invalid_identifier')
+          throw ctx.fail('invalid_identifier', 'MusicBrainz rejected the URL.');
+        if (reason === 'identifier_not_found')
+          throw ctx.fail('identifier_not_found', 'MusicBrainz has no record of that URL.', {
+            recovery: {
+              hint: 'Use the canonical URL without sharing parameters or title slugs, or search by name with musicbrainz_search_entities.',
+            },
+          });
+        throw error;
+      }
+      if (!entities.length)
+        throw ctx.fail(
+          'identifier_not_found',
+          'MusicBrainz recognizes the URL but has no supported relationships for it.',
+          {
+            recovery: {
+              hint: 'This URL has no supported relationships. Try a different link or search by name with musicbrainz_search_entities.',
+            },
+          },
+        );
+      return { result: { kind: 'links' as const, identifier, entities } };
+    }
 
     if (input.id_type === 'isrc') {
       const supplied = input.value.trim().toUpperCase();
@@ -281,7 +346,7 @@ export const lookupIdentifierTool = tool('musicbrainz_lookup_identifier', {
   format: (output) => {
     const result = output.result;
     const lines: string[] = [
-      `## Identifier lookup: ${safeText(result.identifier)}`,
+      `## Identifier lookup: ${result.kind === 'links' ? `<${result.identifier}>` : safeText(result.identifier)}`,
       `**Kind:** ${safeText(result.kind)}`,
     ];
     if (result.kind === 'recordings') {
@@ -296,6 +361,12 @@ export const lookupIdentifierTool = tool('musicbrainz_lookup_identifier', {
       for (const w of result.works) {
         lines.push(
           `- **${safeText(w.title)}**${w.type ? ` (${safeText(w.type)})` : ''} — ${w.mbid}`,
+        );
+      }
+    } else if (result.kind === 'links') {
+      for (const entity of result.entities) {
+        lines.push(
+          `- ${entity.entityType} — ${safeText(entity.name)} — ${entity.mbid} — ${safeText(entity.relationshipType)}`,
         );
       }
     } else {

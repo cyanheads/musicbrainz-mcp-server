@@ -235,13 +235,15 @@ describe('release media windows', () => {
     expect(JSON.stringify(result.content)).toContain('No media');
   });
   it.each([
+    { track_works: 'nope' },
     { media_offset: -1 },
     { media_offset: 0.5 },
     { media_limit: 0 },
     { media_limit: -1 },
     { media_limit: 1.5 },
   ])('rejects invalid media arguments %j before lookup', async (args) => {
-    const result = await runToolContract(getReleaseTool, { mbid, ...args });
+    const callWire = runToolContract<Parameters<typeof runToolContract>[0]>;
+    const result = await callWire(getReleaseTool, { mbid, ...args });
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({
       error: { data: { reason: 'invalid_arguments', recovery: { hint: expect.any(String) } } },
@@ -249,6 +251,44 @@ describe('release media windows', () => {
     expect(JSON.stringify(result.content)).toContain('reason invalid_arguments');
     expect(lookup).not.toHaveBeenCalled();
   });
+  it.each([0, 1, 3])(
+    'skips the work read on empty track windows at offset %s',
+    async (media_offset) => {
+      lookup.mockResolvedValue({ id: mbid, media: [{ tracks: [] }] });
+      const result = await runToolContract(getReleaseTool, {
+        mbid,
+        media_offset,
+        track_works: true,
+      });
+      expect(result.structuredContent).toMatchObject({ trackTotal: 0, mediaTotal: 1 });
+      expect(lookup).toHaveBeenCalledOnce();
+      expect(JSON.stringify(result.content)).not.toContain('Works:');
+    },
+  );
+  it.each([{ title: 'Missing ID' }, { id: 'missing-title' }])(
+    'omits the entire works list when one performance has an incomplete target %j',
+    async (work) => {
+      const recording = { id: 'sparse' };
+      const performance = { type: 'performance', 'target-type': 'work' };
+      const relations = [
+        { ...performance, work: { id: 'known', title: 'Known work' } },
+        { ...performance, work },
+      ];
+      lookup
+        .mockResolvedValueOnce({ id: mbid, media: [{ tracks: [{ recording }] }] })
+        .mockResolvedValueOnce({
+          id: mbid,
+          media: [{ tracks: [{ recording: { ...recording, relations } }] }],
+        });
+      const result = await runToolContract(getReleaseTool, { mbid, track_works: true });
+      expect(result.structuredContent).toMatchObject({
+        media: [{ tracks: [{ recordingId: 'sparse' }] }],
+      });
+      expect(result.structuredContent).not.toHaveProperty('media.0.tracks.0.works');
+      expect(JSON.stringify(result.content)).not.toContain('Works: none');
+      expect(JSON.stringify(result.content)).not.toContain('Known work');
+    },
+  );
   it('preserves medium order, track occurrences and upstream counts on a small release', async () => {
     lookup.mockResolvedValue({
       id: mbid,

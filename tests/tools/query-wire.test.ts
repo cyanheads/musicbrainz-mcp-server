@@ -64,7 +64,143 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+// Wire arguments can include spellings outside the advertised schema.
+const callWire = runToolContract<Parameters<typeof runToolContract>[0]>;
+
 describe('query wire paths', () => {
+  it('advertises only canonical search and identifier keys', () => {
+    const search = z.toJSONSchema(searchEntitiesTool.input, { io: 'input' });
+    const lookup = z.toJSONSchema(lookupIdentifierTool.input, { io: 'input' });
+    expect(Object.keys(search.properties ?? {}).sort()).toEqual([
+      'entityType',
+      'limit',
+      'offset',
+      'query',
+    ]);
+    expect(search.required).toEqual(['entityType', 'query']);
+    expect(Object.keys(lookup.properties ?? {}).sort()).toEqual(['id_type', 'value']);
+    expect(lookup.required).toEqual(['id_type', 'value']);
+  });
+
+  it('accepts case-folded keys and preserves the exact search window boundary', async () => {
+    count = 500;
+    const result = await callWire(searchEntitiesTool, {
+      entity_type: 'artist',
+      query: 'radiohead',
+    });
+    const notice = '499 more entities remain. Call again with offset=1 to continue paging.';
+    expect(result.structuredContent).toMatchObject({
+      entityType: 'artist',
+      totalCount: 500,
+      notice,
+    });
+    expect(JSON.stringify(result.content)).toContain(notice);
+    expect(new URL(http.calls[0]!.request.url).pathname).toBe('/ws/2/artist');
+  });
+
+  it.each(['entity', 'type'])('accepts %s for the search entity type', async (key) => {
+    const query = 'artist:radiohead';
+    const result = await callWire(searchEntitiesTool, { [key]: 'artist', query });
+    expect(result.structuredContent).toMatchObject({
+      entityType: 'artist',
+      results: [{ name: 'Radiohead' }],
+    });
+    const canonical = await runToolContract(searchEntitiesTool, { entityType: 'artist', query });
+    expect(result.structuredContent).toEqual(canonical.structuredContent);
+    expect(result.content).toEqual(canonical.content);
+    expect(http.calls).toHaveLength(2);
+    expect(http.calls[0]!.request.url).toBe(http.calls[1]!.request.url);
+  });
+
+  it.each([
+    [{ type: 'isrc', id: ' GB-AYE-97-01274 ' }, 'isrc', 'GBAYE9701274'],
+    [{ idType: 'iswc', identifier: 't0101402361' }, 'iswc', 'T-010.140.236-1'],
+    [{ type: 'barcode', identifier: '075-678164125' }, 'barcode', '075678164125'],
+  ] as const)(
+    'normalizes aliased lookup %j just like the canonical request',
+    async (args, id_type, value) => {
+      const result = await callWire(lookupIdentifierTool, args);
+      expect(result.structuredContent).toMatchObject({ result: { identifier: value } });
+      const canonical = await runToolContract(lookupIdentifierTool, { id_type, value });
+      expect(result.structuredContent).toEqual(canonical.structuredContent);
+      expect(result.content).toEqual(canonical.content);
+      expect(http.calls).toHaveLength(2);
+      expect(http.calls[0]!.request.url).toBe(http.calls[1]!.request.url);
+    },
+  );
+
+  it.each([
+    [
+      searchEntitiesTool,
+      { entityType: 'artist', entity: 'label', query: 'x' },
+      'entity is an alias of entityType',
+    ],
+    [searchEntitiesTool, { entity: 'artist', type: 'artist', query: 'x' }, 'entityType'],
+    [searchEntitiesTool, { entity_type: 'artist', type: 'label', query: 'x' }, 'entityType'],
+    [searchEntitiesTool, { entityType: 'artist', query: 'x', entities: 'label' }, 'entities'],
+    [
+      lookupIdentifierTool,
+      { id_type: 'isrc', type: 'iswc', value: 'GBAYE9701274' },
+      'type is an alias of id_type',
+    ],
+    [
+      lookupIdentifierTool,
+      { id_type: 'isrc', value: 'GBAYE9701274', id: 'GBAYE9701274' },
+      'id is an alias of value',
+    ],
+    [
+      lookupIdentifierTool,
+      { type: 'isrc', id: 'GBAYE9701274', identifier: 'USVT10300001' },
+      'value',
+    ],
+    [lookupIdentifierTool, { isrc: 'GBAYE9701274' }, 'isrc'],
+  ] as const)(
+    'rejects competing or unknown keys on %s for %j before I/O',
+    async (tool, args, detail) => {
+      const result = await callWire(tool, args);
+      expect(result.structuredContent).toMatchObject({
+        error: { code: -32602, data: { reason: 'invalid_arguments' } },
+      });
+      expect(JSON.stringify(result.structuredContent)).toContain(detail);
+      expect(JSON.stringify(result.content)).toContain(detail);
+      expect(http.calls).toHaveLength(0);
+    },
+  );
+
+  it('counts a short area page within the window alongside both limit notices', async () => {
+    count = 2000;
+    const result = await runToolContract(searchEntitiesTool, {
+      entityType: 'area',
+      query: 'seattle',
+      limit: 101,
+      offset: 490,
+    });
+    expect(new URL(http.calls[0]!.request.url).searchParams.get('limit')).toBe('10');
+    expect(result.structuredContent).toMatchObject({ totalCount: 2000 });
+    for (const detail of [
+      'clamped to 100',
+      'page limit to 10',
+      '9 more matches within the 500-match search window',
+      'offset=491',
+      'link.area',
+    ]) {
+      expect(result.structuredContent).toMatchObject({ notice: expect.stringContaining(detail) });
+      expect(JSON.stringify(result.content)).toContain(detail);
+    }
+  });
+
+  it('continues deep browse past the search window', async () => {
+    count = 1200;
+    const result = await runToolContract(browseEntitiesTool, {
+      target_type: 'release',
+      link: { area: parent },
+      offset: 800,
+    });
+    const notice = '399 more entities remain. Call again with offset=801 to continue paging.';
+    expect(result.structuredContent).toMatchObject({ totalCount: 1200, notice });
+    expect(JSON.stringify(result.content)).toContain(notice);
+  });
+
   it.each(['on', 'off'])(
     'preserves the oversized-limit switch %s before the search window',
     async (setting) => {

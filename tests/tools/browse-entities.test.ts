@@ -137,6 +137,80 @@ describe('browse contract characterization', () => {
 });
 
 describe('browse parent and release fields', () => {
+  it.each([
+    [
+      { artwork: true, count: 43, front: false, back: false },
+      { exists: true, count: 43, front: false, back: false },
+      'exists: yes, count: 43, front: no, back: no',
+    ],
+    [
+      { artwork: false, count: 0, front: false, back: false },
+      { exists: false, count: 0, front: false, back: false },
+      'exists: no, count: 0, front: no, back: no',
+    ],
+    [{ artwork: false, count: 2 }, { exists: true, count: 2 }, 'exists: yes, count: 2'],
+    [{ count: 0 }, { exists: false, count: 0 }, 'exists: no, count: 0'],
+    [{ artwork: true }, { exists: true }, 'exists: yes'],
+    [{ front: true }, undefined, undefined],
+    [{}, undefined, undefined],
+    [undefined, undefined, undefined],
+  ] as const)('keeps edition art evidence %j on its own row', async (stub, expected, rendered) => {
+    browse.mockResolvedValueOnce({
+      'release-count': 2,
+      releases: [
+        { id: MBID, title: 'One', 'cover-art-archive': stub },
+        { id: 'other', title: 'Two' },
+      ],
+    });
+    const result = await runToolContract(browseEntitiesTool, {
+      target_type: 'release',
+      link: { artist: MBID },
+    });
+    const rows = (result.structuredContent as { entities: { coverArt?: object }[] }).entities;
+    const lines = result.content.flatMap((block) =>
+      block.type === 'text' ? block.text.split('\n') : [],
+    );
+    expect(rows[1]).not.toHaveProperty('coverArt');
+    if (expected) {
+      expect(rows[0]?.coverArt).toEqual(expected);
+      expect(lines[lines.findIndex((line) => line.includes('**One**')) + 1]).toBe(
+        `  - **Cover art:** ${rendered}`,
+      );
+    } else {
+      expect(rows[0]).not.toHaveProperty('coverArt');
+      expect(lines.join('\n')).not.toContain('Cover art');
+    }
+    expect(browse).toHaveBeenCalledOnce();
+  });
+  it.each(['artist', 'release', 'work'])(
+    'keeps recording ISRCs in order by %s without edition art',
+    async (parent) => {
+      browse.mockResolvedValueOnce({
+        'recording-count': 2,
+        recordings: [
+          {
+            id: MBID,
+            title: 'First',
+            isrcs: ['GBBKS1700107', 'GBAYE9701274'],
+            'cover-art-archive': { count: 3 },
+          },
+          { id: 'other', title: 'Second', isrcs: [] },
+        ],
+      });
+      const result = await runToolContract(browseEntitiesTool, {
+        target_type: 'recording',
+        link: { [parent]: MBID },
+      });
+      const rows = (result.structuredContent as { entities: object[] }).entities;
+      expect(rows[0]).toMatchObject({ isrcs: ['GBBKS1700107', 'GBAYE9701274'] });
+      expect(rows[0]).not.toHaveProperty('coverArt');
+      expect(rows[1]).not.toHaveProperty('isrcs');
+      const text = JSON.stringify(result.content);
+      expect(text).toContain('GBBKS1700107, GBAYE9701274');
+      expect(text).not.toContain('Cover art');
+      expect(browse).toHaveBeenCalledOnce();
+    },
+  );
   it('returns edition metadata without inventing an incomplete media total', async () => {
     browse.mockResolvedValueOnce({
       'release-count': 2,

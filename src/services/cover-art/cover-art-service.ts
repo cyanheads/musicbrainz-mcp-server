@@ -6,20 +6,15 @@
  * an error. The archive answers the same 404 for the all-zeros MBID and for a
  * well-formed MBID that matches no entity; only a syntactically invalid MBID gets
  * a 400. Art is served at the release level; a release-group MBID returns HTTP 307
- * redirecting to the representative release's `index.json` — native `fetch`
- * follows the redirect automatically and the response shape is identical afterward.
+ * redirecting to the representative release's `index.json`. `fetchWithTimeout`
+ * follows the redirect and the response shape is identical afterward.
  * @module services/cover-art/cover-art-service
  */
 
 import { createHash } from 'node:crypto';
 
 import type { Context } from '@cyanheads/mcp-ts-core';
-import {
-  JsonRpcErrorCode,
-  McpError,
-  serviceUnavailable,
-  validationError,
-} from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import {
   fetchWithTimeout,
   logger,
@@ -30,6 +25,7 @@ import {
 import { getServerConfig } from '@/config/server-config.js';
 import { normalizeMbid } from '@/services/musicbrainz/mbid.js';
 import type { CallOptions, RawCoverArtResponse } from '@/services/musicbrainz/types.js';
+import { rethrowUpstreamError } from '@/services/rethrow-upstream-error.js';
 
 /** Entity types the Cover Art Archive serves images for. */
 export type CoverArtEntityType = 'release' | 'release-group';
@@ -126,10 +122,8 @@ export class CoverArtService {
       if (error instanceof McpError && error.code === JsonRpcErrorCode.NotFound) {
         ctx.log.debug('Cover Art Archive: no art for entity', { entityType, mbid });
         result = { images: [], found: false };
-      } else if (error instanceof McpError && error.code === JsonRpcErrorCode.InvalidParams) {
-        throw validationError(error.message, error.data, { cause: error });
       } else {
-        throw error;
+        rethrowUpstreamError(error);
       }
     }
 

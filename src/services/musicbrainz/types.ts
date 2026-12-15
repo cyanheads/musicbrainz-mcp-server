@@ -19,14 +19,7 @@ export type ReleaseGroupStatus = 'website-default' | 'all';
 
 /** Parent link types for the browse endpoint (one parent MBID per browse call). */
 export type BrowseLink =
-  | 'artist'
-  | 'track_artist'
-  | 'label'
-  | 'release-group'
-  | 'release'
-  | 'recording'
-  | 'work'
-  | 'area';
+  'artist' | 'track_artist' | 'label' | 'release-group' | 'release' | 'recording' | 'work' | 'area';
 
 // ─── Shared raw sub-shapes ───────────────────────────────────────────────────
 
