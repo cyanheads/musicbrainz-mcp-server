@@ -11,6 +11,8 @@
 /coverage/
 /logs/
 /.cache/
+/.vitest/
+/.tsbuildinfo*
 /node_modules/.vitest-cache/
 /tests/
 /Dockerfile

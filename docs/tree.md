@@ -1,6 +1,6 @@
 # musicbrainz-mcp-server - Directory Structure
 
-Generated on: 2026-11-21 18:02:58
+Generated on: 2026-12-15 00:16:15
 
 ```text
 musicbrainz-mcp-server/
@@ -172,13 +172,16 @@ musicbrainz-mcp-server/
 │   ├── services/
 │   │   ├── cover-art/
 │   │   │   └── cover-art-service.ts
-│   │   └── musicbrainz/
-│   │       ├── mbid.ts
-│   │       ├── musicbrainz-service.ts
-│   │       ├── rate-limiter.ts
-│   │       ├── release-appearances.ts
-│   │       ├── types.ts
-│   │       └── work-relations.ts
+│   │   ├── musicbrainz/
+│   │   │   ├── mbid.ts
+│   │   │   ├── musicbrainz-service.ts
+│   │   │   ├── rate-limiter.ts
+│   │   │   ├── release-appearances.ts
+│   │   │   ├── types.ts
+│   │   │   ├── url-identifier.ts
+│   │   │   ├── url-relations.ts
+│   │   │   └── work-relations.ts
+│   │   └── rethrow-upstream-error.ts
 │   └── index.ts
 ├── tests/
 │   ├── config/
@@ -207,12 +210,15 @@ musicbrainz-mcp-server/
 │       ├── get-work.test.ts
 │       ├── lookup-error-contract.test.ts
 │       ├── lookup-identifier.test.ts
+│       ├── lookup-url.test.ts
 │       ├── mbid-input.test.ts
 │       ├── metadata-contract.test.ts
 │       ├── pagination.test.ts
 │       ├── query-wire.test.ts
+│       ├── release-wire.test.ts
 │       ├── search-entities.test.ts
-│       └── shared-rendering.test.ts
+│       ├── shared-rendering.test.ts
+│       └── upstream-redirects.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes
@@ -236,6 +242,7 @@ musicbrainz-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
