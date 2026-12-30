@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.2](changelog/0.4.x/0.4.2.md) — 2026-12-30
+
+Add opt-in ListenBrainz listen counts and ordered MusicBrainz series browsing, replace the rate limiter with createPacer, and normalize Spotify share URLs.
+
 ## [0.4.1](changelog/0.4.x/0.4.1.md) — 2026-12-14
 
 Find the works performed on each release track and resolve external URLs to MusicBrainz IDs.
