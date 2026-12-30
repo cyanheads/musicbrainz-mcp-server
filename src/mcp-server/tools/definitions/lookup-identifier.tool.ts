@@ -106,7 +106,7 @@ export const lookupIdentifierTool = tool('musicbrainz_lookup_identifier', {
       .string()
       .min(1)
       .describe(
-        'ISRC accepts compact CCXXXYYNNNNN or grouped CC-XXX-YY-NNNNN (e.g. GBAYE9701274 or GB-AYE-97-01274), case-insensitive with surrounding whitespace. ISWC accepts T plus ten digits, optional hyphen after T, optional dots between three-digit groups, optional hyphen/dot before the check digit (e.g. T-010.140.236-1 or T0101402361). Whitespace and case are ignored. Echoes canonical uppercase ISRC or T-DDD.DDD.DDD-C ISWC. Barcode accepts UPC/EAN digits, e.g. 075678164125, ignoring spaces and hyphens only. Use a public HTTP(S) URL without credentials or secrets. Matching is exact after HTTPS normalization for Spotify tracks, Discogs releases and masters, and Wikidata items, removal of Spotify track si parameters and removal of Discogs title slugs.',
+        'ISRC accepts compact CCXXXYYNNNNN or grouped CC-XXX-YY-NNNNN (e.g. GBAYE9701274 or GB-AYE-97-01274), case-insensitive with surrounding whitespace. ISWC accepts T plus ten digits, optional hyphen after T, optional dots between three-digit groups, optional hyphen/dot before the check digit (e.g. T-010.140.236-1 or T0101402361). Whitespace and case are ignored. Echoes canonical uppercase ISRC or T-DDD.DDD.DDD-C ISWC. Barcode accepts UPC/EAN digits, e.g. 075678164125, ignoring spaces and hyphens only. Use a public HTTP(S) URL without credentials or secrets (surrounding whitespace is trimmed). Matching is exact after HTTPS normalization for Spotify tracks, albums, and artists (stripping /intl-<locale>/ prefixes and si parameters), Discogs releases and masters (stripping title slugs), and Wikidata items.',
       )
       .meta({
         examples: [

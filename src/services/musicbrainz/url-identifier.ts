@@ -4,19 +4,22 @@
  */
 
 const URL_PARTS = /^https?:\/\/([^/?#]+)([^?#]*)(.*)/is;
+const SPOTIFY_PATH =
+  /^(?:\/[iI][nN][tT][lL]-[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3})?(\/(?:track|album|artist)\/[A-Za-z0-9]{22})$/;
 
 /**
  * Use the URL parser to validate, never to serialize. Even a path with dot segments
  * or an empty query can be a distinct WS/2 resource.
  */
 export function canonicalUrl(value: string): string | undefined {
-  const [, authority, path = '', suffix = ''] = URL_PARTS.exec(value) ?? [];
+  const trimmed = value.trim();
+  const [, authority, path = '', suffix = ''] = URL_PARTS.exec(trimmed) ?? [];
   if (
     !authority ||
     authority.includes('@') ||
-    /[\s\p{Cc}\\<>"`]|%(?![\da-f]{2})/iu.test(value) ||
-    !value.isWellFormed() ||
-    !URL.canParse(value)
+    /[\s\p{Cc}\\<>"`]|%(?![\da-f]{2})/iu.test(trimmed) ||
+    !trimmed.isWellFormed() ||
+    !URL.canParse(trimmed)
   )
     return undefined;
 
@@ -29,9 +32,12 @@ export function canonicalUrl(value: string): string | undefined {
     const route = /^(\/(?:release|master)\/[1-9]\d*)(?:-[^/]+)?$/.exec(path);
     if (route) return `https://${host}${route[1]}${suffix}`;
   }
-  if (host !== 'open.spotify.com' || !/^\/track\/[A-Za-z0-9]{22}$/.test(path)) return value;
+  if (host !== 'open.spotify.com') return trimmed;
 
-  const base = `https://${host}${path}`;
+  const spotify = SPOTIFY_PATH.exec(path);
+  if (!spotify) return trimmed;
+
+  const base = `https://${host}${spotify[1]}`;
   if (!suffix.startsWith('?')) return base + suffix;
   const hash = suffix.indexOf('#');
   const query = hash < 0 ? suffix.slice(1) : suffix.slice(1, hash);
