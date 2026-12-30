@@ -16,6 +16,7 @@ Use these expressions with `musicbrainz_search_entities`. Choose the entity inde
 | Work | `work:"Bohemian Rhapsody"` |
 | Label | `label:"Warp" AND country:GB` |
 | Area | `area:seattle` |
+| Series | `series:"Tone Poet" AND type:"Release series"` |
 
 `arid` is an artist MBID; `rgid` is a release-group MBID. Replace example IDs with the identity resolved for the task. Search `primarytype` and `secondarytype` are distinct fields; browse filters have their own schema and do not accept Lucene expressions. Recording `firstreleasedate` concerns earliest release, not recording-session time.
 

@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.4.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.4.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -29,7 +29,7 @@
 
 ## Overview
 
-Open music metadata from MusicBrainz and the Cover Art Archive: artists, releases, recordings, works, and labels. Search by name, look up by MBID, ISRC, ISWC, barcode, or URL, page through complete discographies, and fetch cover art.
+Open music metadata from MusicBrainz and the Cover Art Archive, with optional ListenBrainz listen counts: artists, releases, recordings, works, labels, areas, and series. Search by name, look up by MBID, ISRC, ISWC, barcode, or URL, page through complete discographies and ordered series, and fetch cover art.
 
 ### Tools
 
@@ -62,12 +62,13 @@ The `get_*` tools provide normalized lookup views for tool-only clients. The ent
 
 ### `musicbrainz_search_entities` <sub>tool</sub>
 
-- One `entityType` per call (`artist`, `release-group`, `release`, `recording`, `work`, `label`, `area`) and a Lucene `query` with field scoping (`artist:radiohead AND country:GB`); positive integer `limit` (default 25, values above 100 clamp to 100 with a notice), `offset` for paging
+- One `entityType` per call (`artist`, `release-group`, `release`, `recording`, `work`, `label`, `area`, `series`) and a Lucene `query` with field scoping (`artist:radiohead AND country:GB`); positive integer `limit` (default 25, values above 100 clamp to 100 with a notice), `offset` for paging
 - Returns the effective `offset` and upstream `totalCount`. Continuation uses `offset + rows returned`, including short pages. An empty page at or beyond a positive total reports exhaustion; an unexpectedly empty page before the total reports the discrepancy without suggesting a nonadvancing offset
 - Search exposes only the first 500 matches. `totalCount` includes every match, but the continuation counts only those left in the window. A page crossing the boundary is shortened with a notice. Offsets of 500 or more fail as `search_window_exceeded`. Narrow the query or browse a linked set to reach further matches.
-- Each hit carries `mbid`, `name`, and the raw 0–100 `score` in MusicBrainz order, plus type-specific fields such as `artistCredit`, `isrcs`, `iswcs`, and `length`. Release rows use `status` (Official, Bootleg, …); artist, release-group, work, label, and area subtypes use `type`. A whitespace-only query fails as `blank_query`
-- Release-group hits carry available `secondaryTypes`, and recording hits carry available `firstReleaseDate`. Area hits carry available ISO codes and immediate `partOf` parents. Pass the selected area MBID to browse as `link.area`.
+- Each hit carries `mbid`, `name`, and the raw 0–100 `score` in MusicBrainz order, plus type-specific fields such as `artistCredit`, `isrcs`, `iswcs`, and `length`. Release rows use `status` (Official, Bootleg, …); artist, release-group, work, label, area, and series subtypes use `type`. A whitespace-only query fails as `blank_query`
+- Release-group hits carry available `secondaryTypes`, and recording hits carry available `firstReleaseDate`. Area hits carry available ISO codes and immediate `partOf` parents (pass the area MBID as `link.area`). Series hits carry their MusicBrainz series `type` (such as `Release series` or `Release group series`); pass the series MBID to browse as `link.series`
 - Release search, release browse, and barcode lookup include available catalog numbers, labels, formats, track counts, barcode, packaging, release-group MBID, and release events. Compare these fields across candidates to identify a pressing.
+- Set `listen_counts: true` on `artist`, `release-group`, or `recording` searches to attach optional ListenBrainz `listenCount` and `listenerCount` for the current page while keeping MusicBrainz order (use `limit=100` to compare more matches; unsupported entity types fail as `listen_counts_unsupported`; unavailable ListenBrainz lookups return MusicBrainz rows with a notice)
 
 ---
 
@@ -127,7 +128,7 @@ The `get_*` tools provide normalized lookup views for tool-only clients. The ent
 
 - `id_type` `isrc` → recordings, `iswc` → works, `barcode` → releases; a barcode is UPC/EAN digits and returns up to 25 ranked matches, each with a `score`. The barcode result reports the upstream total and continuation guidance when more matches are available
 - ISRC accepts compact `GBAYE9701274` or printed `GB-AYE-97-01274`, ignoring case and surrounding whitespace. ISWC accepts `T-010.140.236-1` or `T0101402361`, with optional group punctuation, ignoring whitespace and case. Results echo the canonical compact ISRC or `T-DDD.DDD.DDD-C` ISWC; malformed codes fail before a request
-- With `id_type: "url"`, pass a public HTTP(S) link as `value`. For example, `https://www.discogs.com/master/21491` resolves to the *OK Computer* release group. The server queries MusicBrainz without visiting the supplied URL. Use a canonical link without credentials or secrets. The server normalizes Spotify track share links, Discogs master and release slugs, and Wikidata item links. Other URLs must match the stored link exactly.
+- With `id_type: "url"`, pass a public HTTP(S) link as `value` (surrounding whitespace is trimmed). For example, `https://www.discogs.com/master/21491` resolves to the *OK Computer* release group. The server queries MusicBrainz without visiting the supplied URL. Use a canonical link without credentials or secrets. The server normalizes Spotify track, album, and artist share links (stripping `/intl-<locale>/` prefixes and `si` parameters; playlist links are not normalized), Discogs master and release slugs, and Wikidata item links. Other URLs must match the stored link exactly.
 - `result.kind` is `recordings`, `works`, `releases`, or `links`. For `links`, keep each entity’s `entityType`, `mbid`, `name`, and `relationshipType` together. Malformed identifiers fail as `invalid_identifier`. For `identifier_not_found`, the guidance distinguishes an unknown URL from a known URL without supported relationships.
 
 ---
@@ -139,19 +140,21 @@ The `get_*` tools provide normalized lookup views for tool-only clients. The ent
 - A missing, extra, or malformed link fails as `invalid_link`, an unknown parent as `entity_not_found`. For ordered tracks of an edition use `musicbrainz_get_release`
 - Recording rows include available `isrcs` and `firstReleaseDate`. Release-group rows include available `secondaryTypes`. An album can be live or a compilation.
 - Compare release rows’ `coverArt` flags before fetching images. MusicBrainz supplies these with the edition. An edition can have scans without a front cover. Missing availability stays unknown.
-- Optional `type` and `status` filters accept pipe-separated values with case and surrounding token whitespace normalized, echoed as `type`/`status`. Primary types union; primary and secondary categories intersect. Release-group-by-artist requires every supplied secondary type. Empty optional filters are ignored; unsupported target/parent combinations and invalid tokens fail as `invalid_filter` before fetching
-- `type` is supported for release-groups by artist, and releases by artist, label, recording, or `track_artist`. `status` is supported for those release parents plus release-group. Area browse supports neither filter. Preserve applied filters when paging
+- Optional `type` and `status` filters accept pipe-separated values with case and surrounding token whitespace normalized, echoed as `type`/`status`. Primary types union; primary and secondary categories intersect. Release-group-by-artist requires every supplied secondary type. Empty optional `type` and `status` filters are ignored; unsupported target/parent combinations and invalid tokens fail as `invalid_filter` before fetching
+- `type` is supported for release-groups by artist, and releases by artist, label, recording, or `track_artist`. `status` is supported for those release parents plus release-group. Area and series browse support neither filter. Preserve applied filters when paging
 - `link.track_artist` finds releases crediting an artist on tracks but not in the release credit. Resolve an area by name with `musicbrainz_search_entities` or use a returned `areaId`.
+- `link.series` enumerates `release-group`, `release`, `recording`, or `work` members of a MusicBrainz series in series order, with optional published `seriesNumber` (`attribute-values.number`). The full series lookup is cached after the first page so subsequent pages need no extra MusicBrainz request. If `target_type` does not match the series type, the empty notice reports MusicBrainz's classification for that series.
 - On release-group browse by artist, set `release_group_status=website-default` for the artist page’s filtered discography. Omission and `all` use the full discography.
+- Set `listen_counts: true` on `artist`, `release-group`, or `recording` browses (including `link.series` for release-groups and recordings) to attach ListenBrainz `listenCount` and `listenerCount` for the current page while keeping MusicBrainz or series order (`listen_counts_unsupported` for `release`, `work`, and `label`; ListenBrainz outages degrade with a notice). Counts reflect ListenBrainz plus imported Last.fm history, not streaming totals or sales; compare within one entity type and rank songs by recording.
 
 | Target | Accepted parent keys |
 |:---|:---|
 | `artist` | `area`, `recording`, `release`, `release-group`, `work` |
 | `label` | `area`, `release` |
-| `release-group` | `artist`, `release` |
-| `release` | `area`, `artist`, `label`, `recording`, `release-group`, `track_artist` |
-| `recording` | `artist`, `release`, `work` |
-| `work` | `artist` |
+| `release-group` | `artist`, `release`, `series` |
+| `release` | `area`, `artist`, `label`, `recording`, `release-group`, `series`, `track_artist` |
+| `recording` | `artist`, `release`, `series`, `work` |
+| `work` | `artist`, `series` |
 
 ---
 
@@ -176,9 +179,9 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 MusicBrainz-specific:
 
-- Keyless client for the MusicBrainz Web Service v2 and the Cover Art Archive. Every request carries the descriptive `User-Agent` MusicBrainz requires, `musicbrainz-mcp-server/<version> ( <contact> )`, with `MUSICBRAINZ_CONTACT` as the contact
+- Keyless client for the MusicBrainz Web Service v2, the Cover Art Archive, and optional ListenBrainz popularity lookups. Every request carries the descriptive `User-Agent` MusicBrainz requires, `musicbrainz-mcp-server/<version> ( <contact> )`, with `MUSICBRAINZ_CONTACT` as the contact
 - Entities are addressed by MBID (a hyphenated UUID); uppercase and surrounding whitespace are normalized. Malformed or all-zero IDs fail as `invalid_mbid` (`invalid_link` for browse); a well-formed unknown ID fails as `entity_not_found`
-- MusicBrainz calls are held to ~1 request/second across all clients of an instance, so long browse runs take a while
+- MusicBrainz calls share an outbound pacer held to ~1 request/second across all clients of an instance, and cancelled requests drop out of the queue without consuming a slot. Opt-in ListenBrainz lookups run on their own isolated pacer with bounded queue wait and per-MBID caching so ListenBrainz slowness never blocks MusicBrainz calls
 - Default MusicBrainz lookups include linked data in one request. Optional track works use a separate release lookup. Responses are cached for 24 hours by default and transient upstream errors are retried with backoff
 
 Agent-friendly output:
@@ -229,6 +232,7 @@ No API key or account is required. Set `MUSICBRAINZ_CONTACT` to your own email o
 | `MUSICBRAINZ_MAX_RETRIES` | Retry attempts for transient upstream failures. | `3` |
 | `MUSICBRAINZ_CLAMP_OVERSIZED_LIMITS` | Clamp search/browse limits above 100 with a notice; `off` restores maximum-100 schema validation. Strict boolean (`true`/`false`, `on`/`off`, `1`/`0`, `yes`/`no`). | `true` |
 | `COVER_ART_BASE_URL` | Cover Art Archive base URL. | `https://coverartarchive.org` |
+| `LISTENBRAINZ_BASE_URL` | ListenBrainz API v1 base URL (used for opt-in `listen_counts`). | `https://api.listenbrainz.org/1` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
 | `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
@@ -249,7 +253,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 ```sh
 git clone https://github.com/cyanheads/musicbrainz-mcp-server.git
@@ -291,9 +295,10 @@ The Dockerfile defaults to HTTP transport, stateless session mode, and logs to `
 
 | Directory | Purpose |
 |:---|:---|
-| `src/index.ts` | `createApp()` entry point — registers tools and the resource, inits both services. |
+| `src/index.ts` | `createApp()` entry point — registers tools and the resource, initializes and tears down services. |
 | `src/config` | Server-specific environment variable parsing and validation with Zod. |
-| `src/services/musicbrainz` | MusicBrainz WS/2 client — User-Agent, rate limiter, response cache, retry, domain types. |
+| `src/services/musicbrainz` | MusicBrainz WS/2 client — User-Agent, outbound pacer, response cache, retry, domain types. |
+| `src/services/listenbrainz` | ListenBrainz API v1 popularity client — isolated pacer, per-MBID cache, single-attempt degradation. |
 | `src/services/cover-art` | Cover Art Archive client — maps a 404 to an empty image set, follows the release-group redirect. |
 | `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). Ten read-only tools across search, lookup, browse, and cover art. |
 | `src/mcp-server/resources` | Resource definitions. The `musicbrainz://{entity_type}/{mbid}` entity mirror. |
@@ -323,4 +328,4 @@ bun run test
 
 Apache-2.0 — see [LICENSE](./LICENSE) for details.
 
-MusicBrainz core entity data is [CC0](https://musicbrainz.org/doc/About/Data_License). The server reads only that core metadata and never fetches annotation text, which carries a different license. Cover art comes from the [Cover Art Archive](https://coverartarchive.org/), a joint project of MusicBrainz and the Internet Archive; image URLs are linked, never rehosted, and each image's copyright stays with its rights holders. Cite MusicBrainz and the Cover Art Archive in downstream use.
+MusicBrainz core entity data (including series) is [CC0](https://musicbrainz.org/doc/About/Data_License). The server reads only that core metadata and never fetches annotation text, which carries a different license. Cover art comes from the [Cover Art Archive](https://coverartarchive.org/), a joint project of MusicBrainz and the Internet Archive; image URLs are linked, never rehosted, and each image's copyright stays with its rights holders. Optional `listen_counts` queries [ListenBrainz](https://listenbrainz.org/) aggregate popularity endpoints; ListenBrainz listen submissions are CC0 while derived historical data from MLHD+ carries a non-commercial license — verify ListenBrainz's data license terms before commercial redistribution. Cite MusicBrainz, the Cover Art Archive, and ListenBrainz in downstream use.

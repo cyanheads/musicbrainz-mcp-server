@@ -1,15 +1,15 @@
 ---
 name: musicbrainz-guide
-description: Resolve music identities and follow musicbrainz_* tools across discographies, editions, tracklists, recordings, compositions, credits, and artwork. Use for multi-step music metadata research, ISRC/ISWC/barcode or external URL resolution, or MusicBrainz Lucene queries.
+description: Resolve music identities and follow musicbrainz_* tools across discographies, series, editions, tracklists, recordings, compositions, credits, ListenBrainz listen counts, and artwork. Use for multi-step music metadata research, ISRC/ISWC/barcode or external URL resolution, or MusicBrainz Lucene queries.
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Scope
 
-Use MusicBrainz for music identities, discographies, edition metadata, credits, relationships, and Cover Art Archive image links. Access is keyless and read-only. Audio playback, audio fingerprint recognition, catalog editing, and licensing clearance are outside this server's surface.
+Use MusicBrainz for music identities, discographies, ordered series, edition metadata, credits, relationships, Cover Art Archive image links, and opt-in ListenBrainz aggregate listen counts. Access is keyless and read-only. Audio playback, audio fingerprint recognition, real-time streaming charts or sales figures, catalog editing, and licensing clearance are outside this server's surface.
 
 ## Identifiers
 
@@ -24,6 +24,7 @@ Choose the entity before resolving its name:
 | Work | A composition, including movements or arrangements | Work search, recording's work relationships, ISWC lookup |
 | Label | A music label | Label search, release label information, relationship targets |
 | Area | A geographic entity used as a browse parent | Area search, artist or label area references |
+| Series | An ordered collection or list of release-groups, releases, recordings, or works (such as a reissue line or ranked list) | Series search (`entityType=series`), then browse members via `link.series` |
 
 `musicbrainz_lookup_identifier` resolves ISRCs to recordings, ISWCs to works, barcodes to releases, and external URLs to linked entities. Keep each returned MBID's entity type attached to it; identical UUID syntax does not make types interchangeable. Preserve identifiers as strings, including leading zeros.
 
@@ -63,11 +64,25 @@ For society registrations, inspect work attributes, then follow the writer/compo
 
 For labels or artists in a named city, search `entityType=area` with a query such as `area:portland`. Use `partOf`, area type, disambiguation, and any ISO codes to choose the intended place. Pass its MBID as `link.area` to browse.
 
+### Series and ordered lists
+
+For a reissue line, anthology, or ranked list, search `musicbrainz_search_entities` with `entityType=series` (for example `series:"Tone Poet"` or `type:"Release series"`). Read the series `type` (`Release group series`, `Release series`, `Recording series`, or `Work series`, plus MusicBrainz subtypes such as `Catalogue` for works or `* award` such as `Release group award`) to pick the matching `target_type` in `musicbrainz_browse_entities` with `link.series`. Members return in series order with optional published `seriesNumber` (absent when unnumbered; never infer it from page position). `type`, `status`, and `release_group_status` filters do not apply to `link.series`, and `artist`/`label` (as well as event, tour, or festival series) have no series browse target on this server. If `target_type` does not match the series type, the empty notice reports MusicBrainz's classification so you can retry with the right target.
+
+### Popularity and ListenBrainz listen counts
+
+Pass `listen_counts=true` on `artist`, `release-group`, or `recording` calls to `musicbrainz_search_entities` or `musicbrainz_browse_entities` (including `link.series` for release-groups and recordings) when comparing relative listening activity. Five rules apply:
+
+- Counts cover only the returned page while keeping MusicBrainz or series order; use `limit=100` when comparing a larger set, and page through before claiming a top entry.
+- Counts reflect ListenBrainz submissions plus imported Last.fm history, not streaming-platform totals or sales.
+- Omitted or tiny counts do not prove an artist, album, or track is unpopular — they can reflect sparse ListenBrainz tracking or an unlinked MBID.
+- Compare counts only within one entity type (never mix artist, release-group, and recording counts), and rank songs by `recording` rather than `work` or `release`.
+- If ListenBrainz is unavailable, the call returns MusicBrainz rows without counts plus a notice instead of failing; treat missing counts as unavailable, not zero.
+
 ### Artwork and external identities
 
 When comparing editions, look for `coverArt.front` on release browse rows if the task needs a front cover. An edition can have dozens of scans and no front image. Treat missing flags as unknown. Use `musicbrainz_get_cover_art` for the selected release's image URLs. Use group artwork only when representative artwork satisfies the task. Inspect full-archive availability and notices before treating an empty image page as no artwork.
 
-Starting from a Spotify track, Discogs page or Wikidata item, pass the public URL to `musicbrainz_lookup_identifier` with `id_type=url`. Read the relationship and target type before following the MBID. For example, Discogs master 21491 points to the *OK Computer* release group, while release 1348271 identifies a Japanese CD. A missing link says nothing about whether the music is cataloged. Try the canonical URL, then search by title and artist.
+Starting from a Spotify track, album, or artist URL (including `/intl-<locale>/` share links with `si` parameters), a Discogs master or release page, or a Wikidata item, pass the public URL to `musicbrainz_lookup_identifier` with `id_type=url`. Spotify playlist links are not normalized because MusicBrainz does not accept Spotify playlists on entities. Read the relationship and target type before following the MBID. For example, Discogs master 21491 points to the *OK Computer* release group, while release 1348271 identifies a Japanese CD. A missing link says nothing about whether the music is cataloged. Try the canonical URL, then search by title and artist.
 
 Follow returned external links for cross-database identities. Keep the originating entity attached: an album group and one edition can link to different external records. Do not manufacture a Discogs identifier or Wikidata QID from a title match.
 

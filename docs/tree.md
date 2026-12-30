@@ -1,6 +1,6 @@
 # musicbrainz-mcp-server - Directory Structure
 
-Generated on: 2026-12-15 00:16:15
+Generated on: 2026-12-30 07:36:02
 
 ```text
 musicbrainz-mcp-server/
@@ -135,7 +135,6 @@ musicbrainz-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -172,10 +171,11 @@ musicbrainz-mcp-server/
 │   ├── services/
 │   │   ├── cover-art/
 │   │   │   └── cover-art-service.ts
+│   │   ├── listenbrainz/
+│   │   │   └── listenbrainz-service.ts
 │   │   ├── musicbrainz/
 │   │   │   ├── mbid.ts
 │   │   │   ├── musicbrainz-service.ts
-│   │   │   ├── rate-limiter.ts
 │   │   │   ├── release-appearances.ts
 │   │   │   ├── types.ts
 │   │   │   ├── url-identifier.ts
@@ -193,6 +193,7 @@ musicbrainz-mcp-server/
 │   ├── services/
 │   │   ├── cover-art-http.test.ts
 │   │   ├── cover-art-service.test.ts
+│   │   ├── listenbrainz-service.test.ts
 │   │   ├── musicbrainz-http.test.ts
 │   │   ├── musicbrainz-service.test.ts
 │   │   └── rate-limiter.test.ts
