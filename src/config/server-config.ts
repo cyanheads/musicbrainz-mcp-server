@@ -1,6 +1,6 @@
 /**
- * @fileoverview Server-specific configuration for the MusicBrainz Web Service v2
- * and the Cover Art Archive. Lazy-parsed from environment variables; framework
+ * @fileoverview Server-specific configuration for the MusicBrainz Web Service v2,
+ * the Cover Art Archive, and ListenBrainz API v1. Lazy-parsed from environment variables; framework
  * config (transport, logging, auth) is owned by @cyanheads/mcp-ts-core and never
  * merged here.
  *
@@ -41,6 +41,11 @@ const ServerConfigSchema = z.object({
     .url()
     .default('https://coverartarchive.org')
     .describe('Cover Art Archive base URL'),
+  listenBrainzBaseUrl: z
+    .string()
+    .url()
+    .default('https://api.listenbrainz.org/1')
+    .describe('ListenBrainz API v1 base URL'),
   rateLimitRps: z.coerce
     .number()
     .min(0.1)
@@ -79,6 +84,7 @@ export function getServerConfig(): ServerConfig {
     contact: 'MUSICBRAINZ_CONTACT',
     baseUrl: 'MUSICBRAINZ_BASE_URL',
     coverArtBaseUrl: 'COVER_ART_BASE_URL',
+    listenBrainzBaseUrl: 'LISTENBRAINZ_BASE_URL',
     rateLimitRps: 'MUSICBRAINZ_RATE_LIMIT_RPS',
     cacheTtlSeconds: 'MUSICBRAINZ_CACHE_TTL',
     timeoutMs: 'MUSICBRAINZ_TIMEOUT_MS',

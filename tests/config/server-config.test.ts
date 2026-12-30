@@ -13,6 +13,7 @@ const MB_ENV = [
   'MUSICBRAINZ_CONTACT',
   'MUSICBRAINZ_BASE_URL',
   'COVER_ART_BASE_URL',
+  'LISTENBRAINZ_BASE_URL',
   'MUSICBRAINZ_RATE_LIMIT_RPS',
   'MUSICBRAINZ_CACHE_TTL',
   'MUSICBRAINZ_TIMEOUT_MS',
@@ -53,6 +54,7 @@ describe('getServerConfig', () => {
       contact: DEFAULT_CONTACT,
       baseUrl: 'https://musicbrainz.org/ws/2',
       coverArtBaseUrl: 'https://coverartarchive.org',
+      listenBrainzBaseUrl: 'https://api.listenbrainz.org/1',
       rateLimitRps: 1,
       cacheTtlSeconds: 86_400,
       timeoutMs: 30_000,
@@ -64,6 +66,7 @@ describe('getServerConfig', () => {
   it('reads overrides from the mapped env vars and coerces numerics', () => {
     process.env.MUSICBRAINZ_CONTACT = 'ops@example.com';
     process.env.MUSICBRAINZ_BASE_URL = 'https://beta.musicbrainz.org/ws/2';
+    process.env.LISTENBRAINZ_BASE_URL = 'https://lb.example.test/1';
     process.env.MUSICBRAINZ_RATE_LIMIT_RPS = '0.5';
     process.env.MUSICBRAINZ_CACHE_TTL = '0';
     process.env.MUSICBRAINZ_MAX_RETRIES = '0';
@@ -71,6 +74,7 @@ describe('getServerConfig', () => {
     const config = getServerConfig();
     expect(config.contact).toBe('ops@example.com');
     expect(config.baseUrl).toBe('https://beta.musicbrainz.org/ws/2');
+    expect(config.listenBrainzBaseUrl).toBe('https://lb.example.test/1');
     expect(config.rateLimitRps).toBe(0.5);
     expect(config.cacheTtlSeconds).toBe(0);
     expect(config.maxRetries).toBe(0);
@@ -131,6 +135,11 @@ describe('getServerConfig', () => {
     it('rejects a non-URL base URL, naming the env var', () => {
       process.env.MUSICBRAINZ_BASE_URL = 'not-a-url';
       expect(() => getServerConfig()).toThrow(/MUSICBRAINZ_BASE_URL/);
+    });
+
+    it('rejects a non-URL ListenBrainz base URL, naming the env var', () => {
+      process.env.LISTENBRAINZ_BASE_URL = 'not-a-url';
+      expect(() => getServerConfig()).toThrow(/LISTENBRAINZ_BASE_URL/);
     });
   });
 });

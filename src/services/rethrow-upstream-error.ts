@@ -1,5 +1,5 @@
 /**
- * @fileoverview HTTP failure mapping shared by MusicBrainz and the Cover Art Archive.
+ * @fileoverview HTTP failure mapping shared by MusicBrainz, ListenBrainz, and the Cover Art Archive.
  * @module services/rethrow-upstream-error
  */
 import {
