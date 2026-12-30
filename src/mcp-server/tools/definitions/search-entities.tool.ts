@@ -3,12 +3,13 @@
  * MusicBrainz entity type, returning ranked lightweight matches (MBID, name,
  * disambiguation, type, 0–100 relevance score). The required first step when
  * starting from a name rather than an MBID; chain the returned MBID into the
- * matching get_* tool or use an area MBID as a browse parent.
+ * matching get_* tool or use an area or series MBID as a browse parent.
  * @module mcp-server/tools/definitions/search-entities.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { isListenBrainzEntityType } from '@/services/listenbrainz/listenbrainz-service.js';
 import {
   getMusicBrainzService,
   MusicBrainzService,
@@ -20,11 +21,20 @@ import type {
   RawRecording,
   RawRelease,
   RawReleaseGroup,
+  RawSeries,
   RawWork,
   SearchEntityType,
 } from '@/services/musicbrainz/types.js';
 import { applyPageLimit, PageLimit, pageNotice, SEARCH_WINDOW } from './_pagination.js';
-import { artistCreditString, formatDuration, normalizeArtistCredits, safeText } from './_shared.js';
+import {
+  artistCreditString,
+  enrichWithListenCounts,
+  formatDuration,
+  ListenCountsFieldsSchema,
+  ListenCountsInput,
+  normalizeArtistCredits,
+  safeText,
+} from './_shared.js';
 import {
   mapReleaseEdition,
   ReleaseEditionSchema,
@@ -39,6 +49,7 @@ const ENTITY_TYPES = [
   'work',
   'label',
   'area',
+  'series',
 ] as const satisfies readonly SearchEntityType[];
 
 const ResultSchema = z
@@ -46,11 +57,13 @@ const ResultSchema = z
     mbid: z
       .string()
       .describe(
-        'MusicBrainz identifier (UUID). Use an area MBID for musicbrainz_browse_entities link.area; otherwise use the matching musicbrainz_get_* tool.',
+        'MusicBrainz identifier (UUID). Use an area MBID for musicbrainz_browse_entities link.area, a series MBID for link.series, or the matching musicbrainz_get_* tool for other types.',
       ),
     name: z
       .string()
-      .describe('Entity name (artist/label/area) or title (release-group/release/recording/work).'),
+      .describe(
+        'Entity name (artist/label/area/series) or title (release-group/release/recording/work).',
+      ),
     score: z
       .number()
       .describe(
@@ -64,7 +77,7 @@ const ResultSchema = z
       .string()
       .optional()
       .describe(
-        'Entity subtype (artist, work, label or area type, or release-group primary type). Omitted when absent.',
+        'Entity subtype (artist, work, label, area or series type, or release-group primary type). Omitted when absent.',
       ),
     artistCredit: z
       .string()
@@ -130,6 +143,7 @@ const ResultSchema = z
         'Immediate parent areas reported by MusicBrainz, in upstream order. Omitted when none are available.',
       ),
     ...ReleaseEditionSchema.shape,
+    ...ListenCountsFieldsSchema.shape,
   })
   .describe('A ranked search hit. Type-specific fields appear only for the relevant entity type.');
 
@@ -141,13 +155,23 @@ function mapHit(type: SearchEntityType, raw: unknown): z.infer<typeof ResultSche
     | RawReleaseGroup
     | RawRelease
     | RawRecording
-    | RawAreaSearchHit;
+    | RawAreaSearchHit
+    | RawSeries;
   const disambiguation = base.disambiguation?.trim();
   const shared = {
     mbid: base.id,
     score: typeof base.score === 'number' ? base.score : 0,
     ...(disambiguation ? { disambiguation } : {}),
   };
+
+  if (type === 'series') {
+    const series = raw as RawSeries;
+    return {
+      ...shared,
+      name: series.name ?? '',
+      ...(series.type ? { type: series.type } : {}),
+    };
+  }
 
   if (type === 'area') {
     const area = raw as RawAreaSearchHit;
@@ -228,7 +252,7 @@ function mapHit(type: SearchEntityType, raw: unknown): z.infer<typeof ResultSche
 export const searchEntitiesTool = tool('musicbrainz_search_entities', {
   title: 'musicbrainz-mcp-server: search entities',
   description:
-    'Full-text Lucene search for artist, release-group, release, recording, work, label or area. Returns matches in MusicBrainz score-descending order, with MBIDs and type-specific metadata. Use area search (e.g. area:seattle) to resolve musicbrainz_browse_entities link.area. Area rows include ISO codes and immediate parents where available. Chain other MBIDs into the matching musicbrainz_get_* tool. Release rows include status and edition metadata where available. Release-groups include secondary types and recordings include first-release dates where available. Supports field scoping (e.g. artist:radiohead AND country:GB). Only the first 500 matches are accessible; narrow the query or browse complete linked sets.',
+    'Full-text Lucene search for artist, release-group, release, recording, work, label, area or series. Returns matches in MusicBrainz score-descending order, with MBIDs and type-specific metadata. Use area search (e.g. area:seattle) to resolve musicbrainz_browse_entities link.area and series search to resolve link.series for ordered series members. Area rows include ISO codes and immediate parents where available. Chain other MBIDs into the matching musicbrainz_get_* tool. Release rows include status and edition metadata where available. Release-groups include secondary types and recordings include first-release dates where available. Set listen_counts=true on artist, release-group, or recording searches to attach opt-in ListenBrainz listenCount and listenerCount for the current page (keeps MusicBrainz order; use limit=100 to compare more matches; missing or tiny counts do not mean unpopular; compare within one entity type and rank songs by recording; reflects ListenBrainz plus older Last.fm history, not streams or sales). Supports field scoping (e.g. artist:radiohead AND country:GB). Only the first 500 matches are accessible; narrow the query or browse complete linked sets.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   errors: [
@@ -245,6 +269,13 @@ export const searchEntitiesTool = tool('musicbrainz_search_entities', {
       when: 'The query contains only whitespace (it is blank after trimming).',
       recovery:
         'Provide a non-blank query: a name or title (e.g. radiohead) or a field-scoped Lucene query (e.g. artist:radiohead).',
+    },
+    {
+      reason: 'listen_counts_unsupported',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'listen_counts is true for an entity type other than artist, release-group, or recording.',
+      recovery:
+        'Set listen_counts to false or omit it for this entity type, or query artist, release-group, or recording rows.',
     },
   ],
 
@@ -266,6 +297,7 @@ export const searchEntitiesTool = tool('musicbrainz_search_entities', {
       .describe(
         'Result offset for pagination (0-based, below 500). A page crossing the 500-match ceiling is reduced to the remaining window.',
       ),
+    listen_counts: ListenCountsInput,
   }),
 
   output: z.object({
@@ -283,7 +315,7 @@ export const searchEntitiesTool = tool('musicbrainz_search_entities', {
       .string()
       .optional()
       .describe(
-        'Limit clamp, pagination and area browse guidance, including zero matches, exhausted pages, and empty-page discrepancies.',
+        'Limit clamp, pagination, area/series browse, and ListenBrainz listen-count guidance, including zero matches, exhausted pages, and empty-page discrepancies.',
       ),
   },
 
@@ -303,6 +335,12 @@ export const searchEntitiesTool = tool('musicbrainz_search_entities', {
         'MusicBrainz search exposes only the first 500 matches.',
       );
     }
+    if (input.listen_counts && !isListenBrainzEntityType(input.entityType)) {
+      throw ctx.fail(
+        'listen_counts_unsupported',
+        `ListenBrainz listen counts are not supported for entityType=${input.entityType}.`,
+      );
+    }
     const service = getMusicBrainzService();
     const applied = applyPageLimit(input.limit, 'musicbrainz_search_entities', ctx);
     const limit = Math.min(applied, SEARCH_WINDOW - input.offset);
@@ -316,11 +354,20 @@ export const searchEntitiesTool = tool('musicbrainz_search_entities', {
 
     const key = MusicBrainzService.pluralKey(input.entityType);
     const rawHits = envelope[key] ?? [];
-    const results = rawHits.map((h) => mapHit(input.entityType, h));
+    let results = rawHits.map((h) => mapHit(input.entityType, h));
 
     ctx.enrich.echo(input.query);
     const total = envelope.count;
     ctx.enrich.total(total);
+
+    let listenNotice: string | undefined;
+    if (input.listen_counts && isListenBrainzEntityType(input.entityType)) {
+      const isPartialPage = input.offset > 0 || input.offset + results.length < total;
+      const enriched = await enrichWithListenCounts(input.entityType, results, isPartialPage, ctx);
+      results = enriched.rows;
+      listenNotice = enriched.notice;
+    }
+
     const paging = pageNotice(
       total,
       input.offset,
@@ -330,11 +377,11 @@ export const searchEntitiesTool = tool('musicbrainz_search_entities', {
       `No ${input.entityType} matched "${input.query}". Broaden the query, check spelling, or try a different entityType.`,
       limit,
     );
-    const areaBrowse =
-      input.entityType === 'area' && results.length > 0
-        ? 'Use a returned area MBID as link.area in musicbrainz_browse_entities.'
+    const browseHint =
+      results.length > 0 && (input.entityType === 'area' || input.entityType === 'series')
+        ? `Use a returned ${input.entityType} MBID as link.${input.entityType} in musicbrainz_browse_entities.`
         : undefined;
-    const notice = [paging, areaBrowse].filter(Boolean).join(' ');
+    const notice = [paging, browseHint, listenNotice].filter(Boolean).join(' ');
     if (notice) ctx.enrich.notice(notice);
 
     return { entityType: input.entityType, offset: input.offset, results };
@@ -367,6 +414,15 @@ export const searchEntitiesTool = tool('musicbrainz_search_entities', {
       if (r.iso3166_3) lines.push(`**ISO 3166-3:** ${r.iso3166_3.map(safeText).join(', ')}`);
       for (const parent of r.partOf ?? []) {
         lines.push(`**Part of:** ${safeText(parent.name)} — ${parent.mbid}`);
+      }
+      if (r.listenCount !== undefined || r.listenerCount !== undefined) {
+        const counts = [
+          r.listenCount !== undefined ? `**Listens:** ${r.listenCount}` : null,
+          r.listenerCount !== undefined ? `**Listeners:** ${r.listenerCount}` : null,
+        ]
+          .filter(Boolean)
+          .join(' | ');
+        lines.push(counts);
       }
       lines.push(...renderReleaseEdition(r));
     }

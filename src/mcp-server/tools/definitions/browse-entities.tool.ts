@@ -8,6 +8,7 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { isListenBrainzEntityType } from '@/services/listenbrainz/listenbrainz-service.js';
 import { normalizeMbid } from '@/services/musicbrainz/mbid.js';
 import {
   getMusicBrainzService,
@@ -21,15 +22,21 @@ import type {
   RawRecording,
   RawRelease,
   RawReleaseGroup,
+  RawSeries,
+  RawSeriesRelation,
   RawWork,
   ReleaseGroupStatus,
+  SeriesTargetType,
 } from '@/services/musicbrainz/types.js';
 import { applyPageLimit, PageLimit, pageNotice } from './_pagination.js';
 import {
   artistCreditString,
   CoverArtStubSchema,
   classifyMbidError,
+  enrichWithListenCounts,
   formatDuration,
+  ListenCountsFieldsSchema,
+  ListenCountsInput,
   MbidInput,
   normalizeArtistCredits,
   normalizeCoverArtStub,
@@ -48,11 +55,84 @@ const TARGET_TYPES = ['artist', 'release-group', 'release', 'recording', 'work',
 const PARENTS: Record<EntityType, readonly BrowseLink[]> = {
   artist: ['area', 'recording', 'release', 'release-group', 'work'],
   label: ['area', 'release'],
-  'release-group': ['artist', 'release'],
-  release: ['area', 'artist', 'label', 'recording', 'release-group', 'track_artist'],
-  recording: ['artist', 'release', 'work'],
-  work: ['artist'],
+  'release-group': ['artist', 'release', 'series'],
+  release: ['area', 'artist', 'label', 'recording', 'release-group', 'series', 'track_artist'],
+  recording: ['artist', 'release', 'series', 'work'],
+  work: ['artist', 'series'],
 };
+
+const SERIES_TARGET_KEY: Record<
+  SeriesTargetType,
+  'release_group' | 'release' | 'recording' | 'work'
+> = {
+  'release-group': 'release_group',
+  release: 'release',
+  recording: 'recording',
+  work: 'work',
+};
+
+function isSeriesTargetType(type: EntityType): type is SeriesTargetType {
+  return type === 'release-group' || type === 'release' || type === 'recording' || type === 'work';
+}
+
+/**
+ * Filter series relations to membership links for `targetType` and return a
+ * sorted shallow copy (ascending by finite `ordering-key`, unkeyed last, ties
+ * preserving upstream order) without mutating cached `raw.relations`.
+ */
+function extractOrderedSeriesMembers(
+  raw: RawSeries,
+  targetType: SeriesTargetType,
+): Array<{
+  entity: RawReleaseGroup | RawRelease | RawRecording | RawWork;
+  seriesNumber?: string;
+}> {
+  const targetKey = SERIES_TARGET_KEY[targetType];
+  const expectedDirection = targetType === 'work' ? 'forward' : 'backward';
+  const relations: readonly RawSeriesRelation[] = Array.isArray(raw.relations) ? raw.relations : [];
+  const matched: Array<{
+    entity: RawReleaseGroup | RawRelease | RawRecording | RawWork;
+    orderingKey: number;
+    seriesNumber?: string;
+  }> = [];
+
+  for (const rel of relations) {
+    if (
+      rel?.type !== 'part of' ||
+      rel['target-type'] !== targetKey ||
+      rel.direction !== expectedDirection
+    ) {
+      continue;
+    }
+    const entity = rel[targetKey];
+    if (
+      !entity ||
+      typeof entity !== 'object' ||
+      typeof entity.id !== 'string' ||
+      !entity.id.trim()
+    ) {
+      continue;
+    }
+    const rawOrder = rel['ordering-key'];
+    const orderingKey =
+      typeof rawOrder === 'number' && Number.isFinite(rawOrder)
+        ? rawOrder
+        : Number.POSITIVE_INFINITY;
+    const rawNumber = rel['attribute-values']?.number;
+    const seriesNumber = typeof rawNumber === 'string' ? rawNumber.trim() : '';
+    matched.push({
+      entity,
+      orderingKey,
+      ...(seriesNumber ? { seriesNumber } : {}),
+    });
+  }
+
+  matched.sort((a, b) => (a.orderingKey === b.orderingKey ? 0 : a.orderingKey - b.orderingKey));
+
+  return matched.map(({ entity, seriesNumber }) =>
+    seriesNumber ? { entity, seriesNumber } : { entity },
+  );
+}
 
 const EntityRefSchema = z
   .object({
@@ -96,6 +176,13 @@ const EntityRefSchema = z
     coverArt: CoverArtStubSchema.optional().describe(
       'Release artwork availability from MusicBrainz. Omitted for other targets or when both artwork and count are unknown. Use musicbrainz_get_cover_art for image URLs.',
     ),
+    seriesNumber: z
+      .string()
+      .optional()
+      .describe(
+        'Published entry number within the series (from MusicBrainz attribute-values.number). Omitted when not browsing a series or when unnumbered.',
+      ),
+    ...ListenCountsFieldsSchema.shape,
   })
   .describe('A lightweight reference to a linked entity.');
 
@@ -158,7 +245,7 @@ function mapEntity(type: EntityType, raw: unknown): z.infer<typeof EntityRefSche
 export const browseEntitiesTool = tool('musicbrainz_browse_entities', {
   title: 'musicbrainz-mcp-server: browse entities',
   description:
-    'Paginate entities linked to one parent MBID. Accepted parents by target: artist → area, recording, release, release-group, work; label → area, release; release-group → artist, release; release → area, artist, label, recording, release-group, track_artist; recording → artist, release, work; work → artist. track_artist enumerates releases crediting an artist on tracks but not at release level. Artist release-groups and release-group editions embed one upstream page in get_* lookups; use browse for the complete linked set. Recording browse returns identities; use musicbrainz_get_recording for work relationships and musicbrainz_get_release for ordered tracks. offset pages to any depth; totalCount is the exact filtered upstream total. Preserve supported type, status and release_group_status filters on continuation. For artist discographies use release_group_status=website-default to match the website overview. Release rows carry status, edition metadata and coverArt availability, release-groups include secondaryTypes, and recordings include firstReleaseDate and ISRCs when available.',
+    'Paginate entities linked to one parent MBID. Accepted parents by target: artist → area, recording, release, release-group, work; label → area, release; release-group → artist, release, series; release → area, artist, label, recording, release-group, series, track_artist; recording → artist, release, series, work; work → artist, series. link.series returns members in series order with optional published seriesNumber (cached after the first page); type, status, and release_group_status filters do not apply to series. track_artist enumerates releases crediting an artist on tracks but not at release level. Artist release-groups and release-group editions embed one upstream page in get_* lookups; use browse for the complete linked set. Recording browse returns identities; use musicbrainz_get_recording for work relationships and musicbrainz_get_release for ordered tracks. offset pages to any depth; totalCount is the exact filtered upstream total (or total matching series members). Preserve supported type, status and release_group_status filters on continuation. For artist discographies use release_group_status=website-default to match the website overview. Release rows carry status, edition metadata and coverArt availability, release-groups include secondaryTypes, and recordings include firstReleaseDate and ISRCs when available. Set listen_counts=true on artist, release-group, or recording browses to attach opt-in ListenBrainz listenCount and listenerCount for the current page (keeps MusicBrainz or series order; use limit=100 to compare more matches; missing or tiny counts do not mean unpopular; compare within one entity type and rank songs by recording; reflects ListenBrainz plus older Last.fm history, not streams or sales).',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   errors: [
@@ -174,14 +261,21 @@ export const browseEntitiesTool = tool('musicbrainz_browse_entities', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'A parent key is unknown, aliases collide, not exactly one nonempty parent is supplied, or the MBID/parent combination is invalid.',
       recovery:
-        'Provide exactly one parent key with a nonzero hexadecimal UUID MBID. Accepted parents by target: artist → area, recording, release, release-group, work; label → area, release; release-group → artist, release; release → area, artist, label, recording, release-group, track_artist; recording → artist, release, work; work → artist. releaseGroup and release_group alias release-group; never combine aliases. track_artist uses an artist MBID; verify it with musicbrainz_get_artist.',
+        'Provide exactly one parent key with a nonzero hexadecimal UUID MBID. Accepted parents by target: artist → area, recording, release, release-group, work; label → area, release; release-group → artist, release, series; release → area, artist, label, recording, release-group, series, track_artist; recording → artist, release, series, work; work → artist, series. releaseGroup and release_group alias release-group; never combine aliases. track_artist uses an artist MBID; verify it with musicbrainz_get_artist.',
     },
     {
       reason: 'entity_not_found',
       code: JsonRpcErrorCode.NotFound,
       when: 'The link MBID is well-formed but no such parent entity exists (HTTP 404).',
       recovery:
-        'No parent entity exists with that MBID. For area links, call musicbrainz_search_entities with entityType=area and use the result MBID, or use areaId from a known artist or label. For track_artist links, verify the artist with musicbrainz_get_artist or musicbrainz_search_entities. For other parents, verify the ID with the matching musicbrainz_get_* tool or musicbrainz_search_entities.',
+        'No parent entity exists with that MBID. For area links, call musicbrainz_search_entities with entityType=area and use the result MBID, or use areaId from a known artist or label. For series links, call musicbrainz_search_entities with entityType=series and use the result MBID. For track_artist links, verify the artist with musicbrainz_get_artist or musicbrainz_search_entities. For other parents, verify the ID with the matching musicbrainz_get_* tool or musicbrainz_search_entities.',
+    },
+    {
+      reason: 'listen_counts_unsupported',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'listen_counts is true for an entity type other than artist, release-group, or recording.',
+      recovery:
+        'Set listen_counts to false or omit it for this entity type, or query artist, release-group, or recording rows.',
     },
   ],
 
@@ -217,6 +311,9 @@ export const browseEntitiesTool = tool('musicbrainz_browse_entities', {
         area: MbidInput.optional().describe(
           'Parent area MBID for artists, labels, or releases. Resolve it with musicbrainz_search_entities using entityType=area.',
         ),
+        series: MbidInput.optional().describe(
+          'Parent series MBID for release-group, release, recording, or work members in series order. Resolve it with musicbrainz_search_entities using entityType=series.',
+        ),
       })
       .catchall(z.unknown())
       .describe(
@@ -247,6 +344,7 @@ export const browseEntitiesTool = tool('musicbrainz_browse_entities', {
       .min(0)
       .default(0)
       .describe('Result offset for deep pagination (0-based).'),
+    listen_counts: ListenCountsInput,
   }),
 
   output: z.object({
@@ -254,10 +352,14 @@ export const browseEntitiesTool = tool('musicbrainz_browse_entities', {
     linkType: z
       .string()
       .describe(
-        'The parent link type used (artist, track_artist, label, release-group, release, recording, work, or area).',
+        'The parent link type used (artist, track_artist, label, release-group, release, recording, work, area, or series).',
       ),
     linkMbid: z.string().describe('The parent MBID that was browsed.'),
-    entities: z.array(EntityRefSchema).describe('This page of linked entities, in upstream order.'),
+    entities: z
+      .array(EntityRefSchema)
+      .describe(
+        'This page of linked entities, in upstream order (or series order for link.series).',
+      ),
     offset: z.number().describe('The offset used for this page.'),
     type: z
       .string()
@@ -276,7 +378,9 @@ export const browseEntitiesTool = tool('musicbrainz_browse_entities', {
   enrichment: {
     totalCount: z
       .number()
-      .describe('True total number of linked entities upstream (the {type}-count field).'),
+      .describe(
+        'True total number of linked entities upstream (the {type}-count field, or total matching members for link.series).',
+      ),
     truncated: z
       .boolean()
       .optional()
@@ -294,7 +398,9 @@ export const browseEntitiesTool = tool('musicbrainz_browse_entities', {
     notice: z
       .string()
       .optional()
-      .describe('How to page further when results remain, or guidance when empty.'),
+      .describe(
+        'How to page further when results remain, guidance when empty (including series type mismatch), or ListenBrainz listen-count scope/availability notices.',
+      ),
   },
 
   async handler(input, ctx) {
@@ -310,6 +416,7 @@ export const browseEntitiesTool = tool('musicbrainz_browse_entities', {
       'recording',
       'work',
       'area',
+      'series',
     ];
     const aliases = ['releaseGroup', 'release_group'];
     const unknownKeys = Object.keys(input.link).filter(
@@ -426,15 +533,46 @@ export const browseEntitiesTool = tool('musicbrainz_browse_entities', {
       throw error;
     }
 
-    let envelope: Awaited<ReturnType<typeof service.browse>>;
-    const limit = applyPageLimit(input.limit, 'musicbrainz_browse_entities', ctx);
-    try {
-      envelope = await service.browse(
-        input.target_type,
-        { link: linkType, linkMbid, limit, offset: input.offset, ...filters },
-        ctx,
-        { signal: ctx.signal },
+    if (input.listen_counts && !isListenBrainzEntityType(input.target_type)) {
+      throw ctx.fail(
+        'listen_counts_unsupported',
+        `ListenBrainz listen counts are not supported for target_type=${input.target_type}.`,
       );
+    }
+
+    const limit = applyPageLimit(input.limit, 'musicbrainz_browse_entities', ctx);
+    let entities: z.infer<typeof EntityRefSchema>[];
+    let total: number;
+    let emptyNotice = `No ${input.target_type} entities are linked to ${linkType} ${linkMbid}.`;
+
+    try {
+      if (linkType === 'series' && isSeriesTargetType(input.target_type)) {
+        const rawSeries = await service.lookupSeries(linkMbid, input.target_type, ctx, {
+          signal: ctx.signal,
+        });
+        const ordered = extractOrderedSeriesMembers(rawSeries, input.target_type);
+        total = ordered.length;
+        const page = ordered.slice(input.offset, input.offset + limit);
+        entities = page.map(({ entity, seriesNumber }) => {
+          const mapped = mapEntity(input.target_type, entity);
+          return seriesNumber ? { ...mapped, seriesNumber } : mapped;
+        });
+        const seriesType = typeof rawSeries.type === 'string' ? rawSeries.type.trim() : '';
+        if (seriesType) {
+          emptyNotice = `No ${input.target_type} entities are linked to series ${linkMbid}. MusicBrainz classifies this series as "${seriesType}"; verify target_type matches its members.`;
+        }
+      } else {
+        const envelope = await service.browse(
+          input.target_type,
+          { link: linkType, linkMbid, limit, offset: input.offset, ...filters },
+          ctx,
+          { signal: ctx.signal },
+        );
+        const key = MusicBrainzService.pluralKey(input.target_type);
+        const rawEntities: readonly unknown[] = envelope[key] ?? [];
+        entities = rawEntities.map((e) => mapEntity(input.target_type, e));
+        total = envelope[`${input.target_type}-count`];
+      }
     } catch (error: unknown) {
       const reason = classifyMbidError(error);
       if (error instanceof McpError && error.code === JsonRpcErrorCode.ValidationError) {
@@ -449,29 +587,40 @@ export const browseEntitiesTool = tool('musicbrainz_browse_entities', {
       throw error;
     }
 
-    const key = MusicBrainzService.pluralKey(input.target_type);
-    const rawEntities: readonly unknown[] = envelope[key] ?? [];
-    const entities = rawEntities.map((e) => mapEntity(input.target_type, e));
-    const total = envelope[`${input.target_type}-count`];
+    let listenNotice: string | undefined;
+    if (input.listen_counts && isListenBrainzEntityType(input.target_type)) {
+      const isPartialPage = input.offset > 0 || input.offset + entities.length < total;
+      const enriched = await enrichWithListenCounts(
+        input.target_type,
+        entities,
+        isPartialPage,
+        ctx,
+      );
+      entities = enriched.rows;
+      listenNotice = enriched.notice;
+    }
 
     ctx.enrich.total(total);
     const remaining = total - (input.offset + entities.length);
     if (remaining > 0) ctx.enrich.truncated({ shown: entities.length, cap: limit });
-    const notice = pageNotice(
+    const paging = pageNotice(
       total,
       input.offset,
       entities.length,
       input.limit,
       limit,
-      `No ${input.target_type} entities are linked to ${linkType} ${linkMbid}.`,
+      emptyNotice,
     );
     const filterNotice = Object.entries(filters)
       .map(([key, value]) => `${key}=${value}`)
       .join('; ');
-    if (notice)
-      ctx.enrich.notice(
-        filterNotice ? `${notice} Preserve applied filters: ${filterNotice}.` : notice,
-      );
+    const baseNotice = paging
+      ? filterNotice
+        ? `${paging} Preserve applied filters: ${filterNotice}.`
+        : paging
+      : undefined;
+    const notice = [baseNotice, listenNotice].filter(Boolean).join(' ');
+    if (notice) ctx.enrich.notice(notice);
 
     return {
       targetType: input.target_type,
@@ -495,6 +644,7 @@ export const browseEntitiesTool = tool('musicbrainz_browse_entities', {
     }
     for (const e of result.entities) {
       const meta = [
+        e.seriesNumber ? `Series number: ${safeText(e.seriesNumber)}` : null,
         e.type ? safeText(e.type) : null,
         e.status ? safeText(e.status) : null,
         e.artistCredit ? safeText(e.artistCredit) : null,
@@ -503,6 +653,8 @@ export const browseEntitiesTool = tool('musicbrainz_browse_entities', {
         e.length,
         e.secondaryTypes?.map(safeText).join(', '),
         e.firstReleaseDate ? `First release: ${safeText(e.firstReleaseDate)}` : null,
+        e.listenCount !== undefined ? `Listens: ${e.listenCount}` : null,
+        e.listenerCount !== undefined ? `Listeners: ${e.listenerCount}` : null,
       ]
         .filter(Boolean)
         .join(' · ');

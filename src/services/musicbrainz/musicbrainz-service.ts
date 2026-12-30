@@ -1,6 +1,6 @@
 /**
  * @fileoverview High-level service for the MusicBrainz Web Service v2. Owns the
- * mandatory descriptive User-Agent, a process-wide ~1 req/sec rate limiter (so
+ * mandatory descriptive User-Agent, a process-wide ~1 req/sec outbound pacer (so
  * concurrent tool calls serialize and never exceed MusicBrainz's per-IP ceiling),
  * a response cache keyed on the full request (MBIDs are stable, data changes
  * slowly), and `withRetry` backoff over the full fetch + parse pipeline.
@@ -15,8 +15,10 @@ import { createHash } from 'node:crypto';
 import type { Context } from '@cyanheads/mcp-ts-core';
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import {
+  createPacer,
   fetchWithTimeout,
   logger,
+  type Pacer,
   requestContextService,
   withRetry,
 } from '@cyanheads/mcp-ts-core/utils';
@@ -24,16 +26,17 @@ import {
 import { getServerConfig } from '@/config/server-config.js';
 import { rethrowUpstreamError } from '@/services/rethrow-upstream-error.js';
 import { normalizeMbid } from './mbid.js';
-import { RateLimiter } from './rate-limiter.js';
 import type {
   BrowseEnvelope,
   BrowseLink,
   CallOptions,
   EntityType,
   IsrcEnvelope,
+  RawSeries,
   ReleaseGroupStatus,
   SearchEntityType,
   SearchEnvelope,
+  SeriesTargetType,
 } from './types.js';
 import { parseUrlRelations, URL_TARGETS } from './url-relations.js';
 
@@ -60,7 +63,20 @@ const ENTITY_PLURAL = {
   recording: 'recordings',
   work: 'works',
   label: 'labels',
+  series: 'series',
 } as const satisfies Record<SearchEntityType, keyof SearchEnvelope>;
+
+/**
+ * Exact WS/2 `inc` strings for series lookups by target type. WS/2 rejects
+ * extra includes (`work-rels+artist-credits`, `release-rels+labels`, etc.) with
+ * HTTP 400.
+ */
+const SERIES_INCLUDES: Record<SeriesTargetType, string> = {
+  'release-group': 'release-group-rels+artist-credits',
+  release: 'release-rels+artist-credits',
+  recording: 'recording-rels+artist-credits',
+  work: 'work-rels',
+};
 
 export interface SearchParams {
   limit: number;
@@ -86,8 +102,21 @@ export interface BrowseParams {
 }
 
 /**
+ * Build the MusicBrainz outbound pacer: single-flight with a start-to-start gap
+ * matching `rateLimitRps`. `cooldown` is omitted because MusicBrainz signals
+ * rate limits with HTTP 503 + `Retry-After` (handled by `withRetry`), not 429.
+ */
+export function createMusicBrainzPacer(rateLimitRps: number): Pacer {
+  return createPacer({
+    name: 'musicbrainz',
+    minStartGapMs: rateLimitRps > 0 ? 1000 / rateLimitRps : 0,
+    maxConcurrent: 1,
+  });
+}
+
+/**
  * Facade over the MusicBrainz WS/2 endpoints. Every public method runs through
- * the shared rate limiter, the cache, and the retry wrapper.
+ * the shared outbound pacer, the cache, and the retry wrapper.
  */
 export class MusicBrainzService {
   private readonly userAgent: string;
@@ -96,12 +125,17 @@ export class MusicBrainzService {
     private readonly baseUrl: string,
     contact: string,
     version: string,
-    private readonly limiter: RateLimiter,
+    private readonly pacer: Pacer,
     private readonly cacheTtlSeconds: number,
     private readonly timeoutMs: number,
     private readonly maxRetries: number,
   ) {
     this.userAgent = `musicbrainz-mcp-server/${version} ( ${contact} )`;
+  }
+
+  /** Dispose the underlying pacer, clearing its dispatch timer and cancelling queued waiters. */
+  dispose(): void {
+    this.pacer.dispose();
   }
 
   /** Full-text Lucene search over an entity type. Returns the raw search envelope. */
@@ -138,6 +172,26 @@ export class MusicBrainzService {
     const search = new URLSearchParams({ fmt: 'json' });
     if (params.inc.length > 0) search.set('inc', params.inc.join('+'));
     return await this.request<T>(`/${type}/${normalizedMbid}?${search.toString()}`, ctx, options);
+  }
+
+  /**
+   * Look up a MusicBrainz series with target-specific membership relations.
+   * Routes through the shared cache so subsequent pages over the same series
+   * require no additional upstream requests.
+   */
+  async lookupSeries(
+    mbid: string,
+    target: SeriesTargetType,
+    ctx: Context,
+    options?: CallOptions,
+  ): Promise<RawSeries> {
+    const normalizedMbid = normalizeMbid(mbid);
+    const search = new URLSearchParams({ inc: SERIES_INCLUDES[target], fmt: 'json' });
+    return await this.request<RawSeries>(
+      `/series/${normalizedMbid}?${search.toString()}`,
+      ctx,
+      options,
+    );
   }
 
   /** Paginate the complete set of `target` entities linked to one parent MBID. */
@@ -270,16 +324,19 @@ export class MusicBrainzService {
     try {
       raw = await withRetry<T>(
         ({ signal }) =>
-          this.limiter.schedule(async () => {
-            const response = await fetchWithTimeout(url, timeoutMs, reqCtx, {
-              headers: { 'User-Agent': this.userAgent, Accept: 'application/json' },
-              signal,
-              // Error bodies may reflect the entire resource, including query secrets.
-              ...(resourceLookup && { redirect: 'manual', errorBodyLimit: 0 }),
-            });
-            const text = await response.text();
-            return this.parse<T>(text, diagnosticPath);
-          }, signal),
+          this.pacer.run(
+            async (attemptSignal) => {
+              const response = await fetchWithTimeout(url, timeoutMs, reqCtx, {
+                headers: { 'User-Agent': this.userAgent, Accept: 'application/json' },
+                signal: attemptSignal,
+                // Error bodies may reflect the entire resource, including query secrets.
+                ...(resourceLookup && { redirect: 'manual', errorBodyLimit: 0 }),
+              });
+              const text = await response.text();
+              return this.parse<T>(text, diagnosticPath);
+            },
+            { signal },
+          ),
         {
           operation: 'musicbrainzRequest',
           context: reqCtx,
@@ -335,13 +392,14 @@ let _service: MusicBrainzService | undefined;
 
 /** Initialize the MusicBrainz service. Call from `setup()` in createApp. */
 export function initMusicBrainzService(version: string): void {
+  _service?.dispose();
   const config = getServerConfig();
-  const limiter = new RateLimiter(config.rateLimitRps);
+  const pacer = createMusicBrainzPacer(config.rateLimitRps);
   _service = new MusicBrainzService(
     config.baseUrl,
     config.contact,
     version,
-    limiter,
+    pacer,
     config.cacheTtlSeconds,
     config.timeoutMs,
     config.maxRetries,
@@ -369,7 +427,13 @@ export function getMusicBrainzService(): MusicBrainzService {
   return _service;
 }
 
+/** Dispose the MusicBrainz service pacer. Call from `teardown()` in createApp. */
+export function shutdownMusicBrainzService(): void {
+  _service?.dispose();
+}
+
 /** Reset the service singleton — test-only seam. */
 export function resetMusicBrainzService(): void {
+  shutdownMusicBrainzService();
   _service = undefined;
 }

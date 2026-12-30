@@ -8,6 +8,7 @@
 import type { Context } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError, notFound } from '@cyanheads/mcp-ts-core/errors';
 import { createInMemoryStorage, createMockContext } from '@cyanheads/mcp-ts-core/testing';
+import type { Pacer } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const fetchMock = vi.fn();
@@ -17,16 +18,20 @@ vi.mock('@cyanheads/mcp-ts-core/utils', async (importActual) => {
   return { ...actual, fetchWithTimeout: fetchMock };
 });
 
+const { createPacer } = await import('@cyanheads/mcp-ts-core/utils');
 const { MusicBrainzService } = await import('@/services/musicbrainz/musicbrainz-service.js');
-const { RateLimiter } = await import('@/services/musicbrainz/rate-limiter.js');
 
-/** Build a service with a fast limiter and no retries (so transient throws surface immediately). */
+const pacers: Pacer[] = [];
+
+/** Build a service with a zero-gap pacer and no retries (so transient throws surface immediately). */
 function makeService(cacheTtl = 0) {
+  const pacer = createPacer({ name: 'musicbrainz', minStartGapMs: 0, maxConcurrent: 1 });
+  pacers.push(pacer);
   return new MusicBrainzService(
     'https://mb.test/ws/2',
     'test@example.com',
     '0.1.0',
-    new RateLimiter(1000),
+    pacer,
     cacheTtl,
     5000,
     0, // maxRetries = 0
@@ -60,6 +65,7 @@ function realStorageContext(tenantId = 'test'): Context {
 }
 
 afterEach(() => {
+  for (const pacer of pacers.splice(0, pacers.length)) pacer.dispose();
   fetchMock.mockReset();
 });
 
@@ -274,6 +280,84 @@ describe('MusicBrainzService', () => {
     expect(url).toContain('query=radiohead');
     expect(url).toContain('limit=10');
     expect(url).toContain('offset=5');
+  });
+
+  it('searches series and maps pluralKey("series") to "series"', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ count: 1, series: [{ id: 's1', name: 'Tone Poet' }] }),
+    );
+    const ctx = createMockContext({ tenantId: 'test' });
+    expect(MusicBrainzService.pluralKey('series')).toBe('series');
+    const envelope = await makeService().search(
+      'series',
+      'Tone Poet',
+      { limit: 5, offset: 0 },
+      ctx,
+    );
+    expect(envelope.series).toEqual([{ id: 's1', name: 'Tone Poet' }]);
+    const url = new URL(fetchMock.mock.calls[0]![0]);
+    expect(url.pathname).toBe('/ws/2/series');
+    expect(url.searchParams.get('query')).toBe('Tone Poet');
+  });
+
+  it.each([
+    ['release-group', 'release-group-rels+artist-credits'],
+    ['release', 'release-rels+artist-credits'],
+    ['recording', 'recording-rels+artist-credits'],
+    ['work', 'work-rels'],
+  ] as const)('requests exact series lookup inc for %s (%s)', async (target, expectedInc) => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ id: '6a4b53b9-2756-4afe-93f2-306039d41910', relations: [] }),
+    );
+    await makeService().lookupSeries(
+      '  6A4B53B9-2756-4AFE-93F2-306039D41910  ',
+      target,
+      createMockContext({ tenantId: 'test' }),
+    );
+    const url = new URL(fetchMock.mock.calls[0]![0]);
+    expect(url.pathname).toBe('/ws/2/series/6a4b53b9-2756-4afe-93f2-306039d41910');
+    expect(url.searchParams.get('inc')).toBe(expectedInc);
+    expect(url.searchParams.get('fmt')).toBe('json');
+    if (target === 'work') {
+      expect(url.searchParams.get('inc')).not.toContain('artist-credits');
+    }
+  });
+
+  it.each(['not-a-uuid', '00000000-0000-0000-0000-000000000000'])(
+    'rejects invalid series MBID %s before fetch',
+    async (mbid) => {
+      fetchMock.mockResolvedValue(jsonResponse({}));
+      await expect(
+        makeService().lookupSeries(mbid, 'release-group', createMockContext()),
+      ).rejects.toMatchObject({ code: JsonRpcErrorCode.ValidationError });
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('caches lookupSeries per target through real key-validating storage', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: '6a4b53b9-2756-4afe-93f2-306039d41910',
+          type: 'Release group series',
+          relations: [],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: '6a4b53b9-2756-4afe-93f2-306039d41910',
+          type: 'Release group series',
+          relations: [],
+        }),
+      );
+    const ctx = realStorageContext();
+    const service = makeService(3600);
+    await service.lookupSeries('6a4b53b9-2756-4afe-93f2-306039d41910', 'release-group', ctx);
+    await service.lookupSeries('6a4b53b9-2756-4afe-93f2-306039d41910', 'release-group', ctx);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Different target uses a different inc and caches separately.
+    await service.lookupSeries('6a4b53b9-2756-4afe-93f2-306039d41910', 'work', ctx);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('does not retry a non-transient error (maxRetries=0)', async () => {

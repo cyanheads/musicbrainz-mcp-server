@@ -14,8 +14,13 @@
  * @module mcp-server/tools/definitions/_shared
  */
 
-import { z } from '@cyanheads/mcp-ts-core';
+import { type Context, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import {
+  getListenBrainzService,
+  type ListenBrainzEntityType,
+  type ListenBrainzPopularity,
+} from '@/services/listenbrainz/listenbrainz-service.js';
 import { MBID_PATTERN } from '@/services/musicbrainz/mbid.js';
 import type {
   RawAlias,
@@ -65,6 +70,91 @@ export const RecordingIsrcsSchema = z
   .array(z.string())
   .optional()
   .describe('Recording ISRCs in MusicBrainz order. Omitted when none are supplied.');
+
+/** Opt-in ListenBrainz listen-count parameter shared by search and browse tools. */
+export const ListenCountsInput = z
+  .boolean()
+  .default(false)
+  .describe(
+    'Attach opt-in ListenBrainz listenCount and listenerCount to artist, release-group, or recording rows while keeping MusicBrainz order. Unsupported entity types fail with listen_counts_unsupported. Counts cover only the current page (use limit=100 to compare more matches), reflect ListenBrainz plus older Last.fm history (not streaming totals or sales), and missing or tiny counts do not mean unpopular. Compare only within one entity type and rank songs by recording.',
+  );
+
+/** Optional ListenBrainz popularity fields attached to search and browse rows. */
+export const ListenCountsFieldsSchema = z.object({
+  listenCount: z
+    .number()
+    .optional()
+    .describe(
+      'ListenBrainz total listen count when listen_counts=true and numeric (0 preserved; omitted when null, unavailable, or listen_counts=false).',
+    ),
+  listenerCount: z
+    .number()
+    .optional()
+    .describe(
+      'ListenBrainz total listener (user) count when listen_counts=true and numeric (0 preserved; omitted when null, unavailable, or listen_counts=false).',
+    ),
+});
+
+/**
+ * Enrich one already-sliced page of supported rows with ListenBrainz counts.
+ * Preserves row order, degrades gracefully to MusicBrainz rows plus a notice on
+ * ListenBrainz failures, and always rethrows caller cancellation.
+ */
+export async function enrichWithListenCounts<T extends { mbid: string }>(
+  entityType: ListenBrainzEntityType,
+  rows: T[],
+  isPartialPage: boolean,
+  ctx: Context,
+): Promise<{ rows: (T & z.infer<typeof ListenCountsFieldsSchema>)[]; notice?: string }> {
+  if (rows.length === 0) return { rows };
+  const service = getListenBrainzService();
+  let counts: Map<string, ListenBrainzPopularity>;
+  try {
+    counts = await service.getPopularity(
+      entityType,
+      rows.map((row) => row.mbid),
+      ctx,
+      { signal: ctx.signal },
+    );
+  } catch (error: unknown) {
+    ctx.signal.throwIfAborted();
+    // Best-effort degradation covers upstream McpErrors only; cancellation and
+    // non-McpError programmer bugs propagate.
+    if (!(error instanceof McpError) || error.code === JsonRpcErrorCode.RequestCancelled) {
+      throw error;
+    }
+    ctx.log.warning(
+      'ListenBrainz popularity lookup unavailable; returning MusicBrainz rows without counts.',
+      {
+        entityType,
+        code: error.code,
+        ...(error.data?.reason ? { reason: error.data.reason } : {}),
+      },
+    );
+    return {
+      rows,
+      notice:
+        'ListenBrainz listen counts were unavailable; MusicBrainz rows are returned without counts.',
+    };
+  }
+
+  const enriched = rows.map((row) => {
+    const entry = counts.get(row.mbid.trim().toLowerCase());
+    if (!entry) return row;
+    return {
+      ...row,
+      ...(typeof entry.listenCount === 'number' ? { listenCount: entry.listenCount } : {}),
+      ...(typeof entry.listenerCount === 'number' ? { listenerCount: entry.listenerCount } : {}),
+    };
+  });
+
+  if (!isPartialPage) return { rows: enriched };
+  const rowLabel = rows.length === 1 ? 'row' : 'rows';
+  return {
+    rows: enriched,
+    notice: `Listen counts apply only to the ${rows.length} ${rowLabel} on this page; use limit=100 to compare more matches.`,
+  };
+}
 
 // ─── Zod sub-schemas (described, including nested array-item objects) ─────────
 

@@ -10,27 +10,22 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createFetchMock, createMockContext } from '@cyanheads/mcp-ts-core/testing';
+import { createPacer, type Pacer } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MusicBrainzService } from '@/services/musicbrainz/musicbrainz-service.js';
-import { RateLimiter } from '@/services/musicbrainz/rate-limiter.js';
 
 const BASE = 'https://mb.test/ws/2';
+const pacers: Pacer[] = [];
 
 /**
- * No cache, fast limiter. Defaults to no retries so a failure surfaces on the
+ * No cache, zero-gap pacer. Defaults to no retries so a failure surfaces on the
  * first attempt; the per-call-bound tests configure retries/timeout explicitly.
  */
 function makeService({ timeoutMs = 5000, maxRetries = 0 } = {}) {
-  return new MusicBrainzService(
-    BASE,
-    'test@example.com',
-    '0.1.0',
-    new RateLimiter(1000),
-    0,
-    timeoutMs,
-    maxRetries,
-  );
+  const pacer = createPacer({ name: 'musicbrainz', minStartGapMs: 0, maxConcurrent: 1 });
+  pacers.push(pacer);
+  return new MusicBrainzService(BASE, 'test@example.com', '0.1.0', pacer, 0, timeoutMs, maxRetries);
 }
 
 /** A fetch that never answers until its signal aborts — a stalled upstream socket. */
@@ -44,6 +39,7 @@ function stalledFetch(): typeof fetch {
 let http: ReturnType<typeof createFetchMock> | undefined;
 
 afterEach(() => {
+  for (const pacer of pacers.splice(0, pacers.length)) pacer.dispose();
   http?.restore();
   http = undefined;
   vi.unstubAllGlobals();

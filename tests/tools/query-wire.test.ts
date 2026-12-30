@@ -14,6 +14,10 @@ import { browseEntitiesTool } from '@/mcp-server/tools/definitions/browse-entiti
 import { lookupIdentifierTool } from '@/mcp-server/tools/definitions/lookup-identifier.tool.js';
 import { searchEntitiesTool } from '@/mcp-server/tools/definitions/search-entities.tool.js';
 import {
+  initListenBrainzService,
+  resetListenBrainzService,
+} from '@/services/listenbrainz/listenbrainz-service.js';
+import {
   getMusicBrainzService,
   initMusicBrainzService,
   resetMusicBrainzService,
@@ -74,6 +78,7 @@ describe('query wire paths', () => {
     expect(Object.keys(search.properties ?? {}).sort()).toEqual([
       'entityType',
       'limit',
+      'listen_counts',
       'offset',
       'query',
     ]);
@@ -683,4 +688,249 @@ describe('query wire paths', () => {
       expect(JSON.stringify(result.content)).toContain('Requested limit 101 was clamped to 100.');
     },
   );
+});
+
+describe('series and listen_counts wire paths', () => {
+  const SERIES_MBID = '6a4b53b9-2756-4afe-93f2-306039d41910';
+  const WORK_SERIES_MBID = '5105fa76-1037-4aab-86bb-82565b585242';
+  const RG1 = '11111111-1111-4111-8111-111111111111';
+  const RG2 = '22222222-2222-4222-8222-222222222222';
+  const RG3 = '33333333-3333-4333-8333-333333333333';
+  const RG4 = '44444444-4444-4444-8444-444444444444';
+  const W1 = '80de0552-535a-442c-9c2b-fecdefaa31e4';
+  const REC1 = '4a7fea2e-545b-4c63-bc9a-9943cc3a29d7';
+
+  let wireHttp: ReturnType<typeof createFetchMock> | undefined;
+
+  beforeEach(() => {
+    vi.stubEnv('MUSICBRAINZ_BASE_URL', 'https://mb.wire/ws/2');
+    vi.stubEnv('LISTENBRAINZ_BASE_URL', 'https://lb.wire/1');
+    vi.stubEnv('MUSICBRAINZ_RATE_LIMIT_RPS', '50');
+    vi.stubEnv('MUSICBRAINZ_CACHE_TTL', '3600');
+    vi.stubEnv('MUSICBRAINZ_MAX_RETRIES', '0');
+    resetServerConfig();
+    initMusicBrainzService('0.5.0');
+    initListenBrainzService('0.5.0');
+  });
+
+  afterEach(() => {
+    wireHttp?.restore();
+    wireHttp = undefined;
+    resetListenBrainzService();
+    resetMusicBrainzService();
+    resetServerConfig();
+    vi.unstubAllEnvs();
+  });
+
+  it('caches series lookup across pages (0 extra MB fetches) and enriches only the sliced page via ListenBrainz', async () => {
+    const lbBatches: string[][] = [];
+    const mbPaths: string[] = [];
+    wireHttp = createFetchMock([
+      {
+        match: (req) => req.url.startsWith('https://mb.wire/ws/2/series/'),
+        respond: (req) => {
+          const url = new URL(req.url);
+          mbPaths.push(`${url.pathname}?inc=${url.searchParams.get('inc')}`);
+          return Response.json({
+            id: SERIES_MBID,
+            type: 'Release group series',
+            relations: [
+              {
+                type: 'part of',
+                'target-type': 'release_group',
+                direction: 'backward',
+                'ordering-key': 3,
+                'attribute-values': { number: '3' },
+                release_group: { id: RG3, title: 'Third' },
+              },
+              {
+                type: 'part of',
+                'target-type': 'release_group',
+                direction: 'backward',
+                'ordering-key': 1,
+                'attribute-values': { number: '1' },
+                release_group: {
+                  id: RG1,
+                  title: "What's Going On",
+                  'artist-credit': [
+                    { name: 'Marvin Gaye', artist: { id: parent, name: 'Marvin Gaye' } },
+                  ],
+                },
+              },
+              {
+                type: 'part of',
+                'target-type': 'release_group',
+                direction: 'backward',
+                'ordering-key': 4,
+                'attribute-values': { number: '4' },
+                release_group: { id: RG4, title: 'Fourth' },
+              },
+              {
+                type: 'part of',
+                'target-type': 'release_group',
+                direction: 'backward',
+                'ordering-key': 2,
+                'attribute-values': { number: '2' },
+                release_group: { id: RG2, title: 'Second' },
+              },
+            ],
+          });
+        },
+      },
+      {
+        match: (req) => req.url === 'https://lb.wire/1/popularity/release-group',
+        respond: async (req) => {
+          const body = (await req.json()) as { release_group_mbids: string[] };
+          lbBatches.push(body.release_group_mbids);
+          return Response.json(
+            body.release_group_mbids.map((release_group_mbid, idx) => ({
+              release_group_mbid,
+              total_listen_count: (idx + 1) * 1000,
+              total_user_count: (idx + 1) * 100,
+            })),
+          );
+        },
+      },
+    ]);
+    wireHttp.install();
+
+    const sharedCtx = createMockContext({ tenantId: 'wire', errors: browseEntitiesTool.errors });
+    const page1 = await browseEntitiesTool.handler(
+      browseEntitiesTool.input.parse({
+        target_type: 'release-group',
+        link: { series: SERIES_MBID },
+        limit: 2,
+        offset: 0,
+        listen_counts: true,
+      }),
+      sharedCtx,
+    );
+    expect(page1.entities).toMatchObject([
+      {
+        mbid: RG1,
+        name: "What's Going On",
+        seriesNumber: '1',
+        listenCount: 1000,
+        listenerCount: 100,
+      },
+      { mbid: RG2, name: 'Second', seriesNumber: '2', listenCount: 2000, listenerCount: 200 },
+    ]);
+    const page1Text = browseEntitiesTool.format!(page1)
+      .map((b) => (b.type === 'text' ? b.text : ''))
+      .join('\n');
+    expect(page1Text).toContain('Series number: 1');
+    expect(page1Text).toContain('Listens: 1000 · Listeners: 100');
+
+    // Page 2 shares ctx.state → 0 extra MusicBrainz requests; ListenBrainz only fetches [RG3, RG4]!
+    const page2 = await browseEntitiesTool.handler(
+      browseEntitiesTool.input.parse({
+        target_type: 'release-group',
+        link: { series: SERIES_MBID },
+        limit: 2,
+        offset: 2,
+        listen_counts: true,
+      }),
+      sharedCtx,
+    );
+    expect(page2.entities).toMatchObject([
+      { mbid: RG3, name: 'Third', seriesNumber: '3', listenCount: 1000, listenerCount: 100 },
+      { mbid: RG4, name: 'Fourth', seriesNumber: '4', listenCount: 2000, listenerCount: 200 },
+    ]);
+    expect(mbPaths).toEqual([`/ws/2/series/${SERIES_MBID}?inc=release-group-rels+artist-credits`]);
+    expect(lbBatches).toEqual([
+      [RG1, RG2],
+      [RG3, RG4],
+    ]);
+  });
+
+  it('requests work-rels without artist-credits for work series and reads forward direction live', async () => {
+    wireHttp = createFetchMock([
+      {
+        match: (req) => req.url.startsWith(`https://mb.wire/ws/2/series/${WORK_SERIES_MBID}`),
+        respond: () =>
+          Response.json({
+            id: WORK_SERIES_MBID,
+            type: 'Work series',
+            relations: [
+              {
+                type: 'part of',
+                'target-type': 'work',
+                direction: 'forward',
+                'ordering-key': 1,
+                'attribute-values': { number: '1' },
+                work: { id: W1, title: 'happy? part 1. The LOUDEST', type: 'Song' },
+              },
+            ],
+          }),
+      },
+    ]);
+    wireHttp.install();
+
+    const result = await runToolContract(browseEntitiesTool, {
+      target_type: 'work',
+      link: { series: WORK_SERIES_MBID },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 1,
+      entities: [{ mbid: W1, name: 'happy? part 1. The LOUDEST', seriesNumber: '1' }],
+    });
+    const url = new URL(wireHttp.calls[0]!.request.url);
+    expect(url.searchParams.get('inc')).toBe('work-rels');
+  });
+
+  it('wires search_entities with listen_counts=true through real MB + LB services and degrades on LB 500', async () => {
+    let lbFail = false;
+    wireHttp = createFetchMock([
+      {
+        match: (req) => req.url.startsWith('https://mb.wire/ws/2/recording'),
+        respond: () =>
+          Response.json({
+            count: 50,
+            recordings: [{ id: REC1, title: 'Karma Police', score: 100 }],
+          }),
+      },
+      {
+        match: (req) => req.url === 'https://lb.wire/1/popularity/recording',
+        respond: () =>
+          lbFail
+            ? new Response('Upstream error', { status: 500 })
+            : Response.json([
+                { recording_mbid: REC1, total_listen_count: 1948188, total_user_count: 215277 },
+              ]),
+      },
+    ]);
+    wireHttp.install();
+
+    const ok = await runToolContract(searchEntitiesTool, {
+      entityType: 'recording',
+      query: 'recording:"Karma Police"',
+      limit: 5,
+      listen_counts: true,
+    });
+    expect(ok.isError).not.toBe(true);
+    expect(ok.structuredContent).toMatchObject({
+      results: [{ mbid: REC1, name: 'Karma Police', listenCount: 1948188, listenerCount: 215277 }],
+      notice: expect.stringContaining('Listen counts apply only to the 1 row on this page'),
+    });
+    expect(JSON.stringify(ok.content)).toContain('**Listens:** 1948188 | **Listeners:** 215277');
+    expect(wireHttp.calls).toHaveLength(2);
+
+    // Degrade gracefully when ListenBrainz fails on a fresh context.
+    lbFail = true;
+    const degraded = await runToolContract(searchEntitiesTool, {
+      entityType: 'recording',
+      query: 'recording:"Karma Police"',
+      limit: 5,
+      listen_counts: true,
+    });
+    expect(degraded.isError).not.toBe(true);
+    expect(degraded.structuredContent).toMatchObject({
+      results: [{ mbid: REC1, name: 'Karma Police' }],
+      notice: expect.stringContaining('ListenBrainz listen counts were unavailable'),
+    });
+    expect((degraded.structuredContent as { results: object[] }).results[0]).not.toHaveProperty(
+      'listenCount',
+    );
+  });
 });

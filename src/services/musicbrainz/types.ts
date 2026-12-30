@@ -11,15 +11,26 @@
 /** Entity types supported by lookup and browse. */
 export type EntityType = 'artist' | 'release-group' | 'release' | 'recording' | 'work' | 'label';
 
-/** Area adds name discovery without adding an area lookup or browse target. */
-export type SearchEntityType = EntityType | 'area';
+/** Area and series add name discovery without adding lookup resources or URL targets. */
+export type SearchEntityType = EntityType | 'area' | 'series';
+
+/** Entity types supported as ordered members when browsing a MusicBrainz series. */
+export type SeriesTargetType = 'release-group' | 'release' | 'recording' | 'work';
 
 /** MusicBrainz's artist release-group browse visibility filter. */
 export type ReleaseGroupStatus = 'website-default' | 'all';
 
 /** Parent link types for the browse endpoint (one parent MBID per browse call). */
 export type BrowseLink =
-  'artist' | 'track_artist' | 'label' | 'release-group' | 'release' | 'recording' | 'work' | 'area';
+  | 'artist'
+  | 'track_artist'
+  | 'label'
+  | 'release-group'
+  | 'release'
+  | 'recording'
+  | 'work'
+  | 'area'
+  | 'series';
 
 // ─── Shared raw sub-shapes ───────────────────────────────────────────────────
 
@@ -261,11 +272,36 @@ export interface RawLabel {
   'type-id'?: string | null;
 }
 
+/** A series relationship entry returned by `/ws/2/series/{mbid}?inc=...-rels`. */
+export interface RawSeriesRelation {
+  'attribute-values'?: Record<string, string> | null;
+  direction?: string;
+  'ordering-key'?: number | null;
+  recording?: RawRecording | null;
+  release?: RawRelease | null;
+  release_group?: RawReleaseGroup | null;
+  'target-type'?: string;
+  type?: string;
+  'type-id'?: string;
+  work?: RawWork | null;
+}
+
+/** A MusicBrainz series returned by search or `/ws/2/series/{mbid}`. */
+export interface RawSeries {
+  disambiguation?: string | null;
+  id: string;
+  name?: string;
+  relations?: RawSeriesRelation[];
+  score?: number;
+  type?: string | null;
+  'type-id'?: string | null;
+}
+
 // ─── Envelopes ───────────────────────────────────────────────────────────────
 
 /**
  * Search response envelope. The entity array is keyed by the pluralized type
- * (`areas`, `artists`, `release-groups`, `releases`, `recordings`, `works`, `labels`).
+ * (`areas`, `artists`, `release-groups`, `releases`, `recordings`, `works`, `labels`, `series`).
  * `count` is total matches; per-result `score` is 0–100 Lucene relevance.
  */
 export interface SearchEnvelope {
@@ -278,6 +314,7 @@ export interface SearchEnvelope {
   recordings?: RawRecording[];
   'release-groups'?: RawReleaseGroup[];
   releases?: RawRelease[];
+  series?: RawSeries[];
   works?: RawWork[];
 }
 

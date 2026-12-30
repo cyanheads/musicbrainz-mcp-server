@@ -11,17 +11,26 @@ import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mc
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const searchMock = vi.fn();
+const getPopularityMock = vi.fn();
 
 vi.mock('@/services/musicbrainz/musicbrainz-service.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/musicbrainz/musicbrainz-service.js')>()),
   getMusicBrainzService: () => ({ search: searchMock }),
 }));
 
+vi.mock('@/services/listenbrainz/listenbrainz-service.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/listenbrainz/listenbrainz-service.js')>()),
+  getListenBrainzService: () => ({ getPopularity: getPopularityMock }),
+}));
+
 const { searchEntitiesTool } = await import(
   '@/mcp-server/tools/definitions/search-entities.tool.js'
 );
 
-afterEach(() => searchMock.mockReset());
+afterEach(() => {
+  searchMock.mockReset();
+  getPopularityMock.mockReset();
+});
 
 describe('search_entities', () => {
   it('returns edition metadata reported on release search rows', async () => {
@@ -495,5 +504,348 @@ describe('search_entities — blank query', () => {
     );
     expect(result.results).toHaveLength(1);
     expect(getEnrichment(ctx).effectiveQuery).toBe(query);
+  });
+});
+
+describe('search_entities — series search (#59)', () => {
+  it('maps series hits with optional type/disambiguation and emits link.series notice', async () => {
+    searchMock.mockResolvedValueOnce({
+      count: 147,
+      series: [
+        {
+          id: '3ccd86da-84b9-408b-84ed-aec841e9e3ca',
+          name: 'Blue Note Tone Poet Series',
+          type: 'Release series',
+          score: 100,
+        },
+        {
+          id: '26c6214d-2ddd-4d0f-9686-0274d988dd5f',
+          name: 'Tone Science',
+          type: 'Release series',
+          disambiguation: ' DiN Records modular synth series ',
+          score: 32,
+        },
+        {
+          id: 'sparse-series',
+          name: 'Sparse Series',
+          type: null,
+          score: 15,
+        },
+      ],
+    });
+    const result = await runToolContract(searchEntitiesTool, {
+      entityType: 'series',
+      query: 'Tone Poet',
+      limit: 5,
+    });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      entityType: 'series',
+      totalCount: 147,
+      results: [
+        {
+          mbid: '3ccd86da-84b9-408b-84ed-aec841e9e3ca',
+          name: 'Blue Note Tone Poet Series',
+          type: 'Release series',
+          score: 100,
+        },
+        {
+          mbid: '26c6214d-2ddd-4d0f-9686-0274d988dd5f',
+          name: 'Tone Science',
+          type: 'Release series',
+          disambiguation: 'DiN Records modular synth series',
+          score: 32,
+        },
+        {
+          mbid: 'sparse-series',
+          name: 'Sparse Series',
+          score: 15,
+        },
+      ],
+    });
+    const rows = (result.structuredContent as { results: object[] }).results;
+    expect(rows[0]).not.toHaveProperty('disambiguation');
+    expect(rows[2]).not.toHaveProperty('type');
+    expect(rows[2]).not.toHaveProperty('disambiguation');
+    const notice = (result.structuredContent as { notice?: string }).notice;
+    const text = JSON.stringify(result.content);
+    for (const detail of [
+      'Blue Note Tone Poet Series',
+      'Release series',
+      'DiN Records modular synth series',
+      'Sparse Series',
+      'offset=3',
+      'link.series',
+      'musicbrainz_browse_entities',
+    ]) {
+      expect(text).toContain(detail);
+    }
+    expect(notice).toContain(
+      'Use a returned series MBID as link.series in musicbrainz_browse_entities.',
+    );
+    expect(getPopularityMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [0, 0, 'No series matched'],
+    [5, 7, 'exhausted'],
+  ])(
+    'omits link.series guidance on empty or exhausted series pages (total=%s, offset=%s)',
+    async (count, offset, expectedNotice) => {
+      searchMock.mockResolvedValueOnce({ count, series: [] });
+      const result = await runToolContract(searchEntitiesTool, {
+        entityType: 'series',
+        query: 'Tone Poet',
+        offset,
+      });
+      expect(result.structuredContent).toMatchObject({
+        results: [],
+        totalCount: count,
+        notice: expect.stringContaining(expectedNotice),
+      });
+      const text = JSON.stringify(result.content);
+      expect(text).toContain(expectedNotice);
+      expect(text).not.toContain('link.series');
+    },
+  );
+});
+
+describe('search_entities — ListenBrainz listen_counts (#58)', () => {
+  const A1 = 'a74b1b7f-71a5-4011-9441-d0b5e4122711';
+  const A2 = '00000000-0000-0000-0000-000000000001';
+  const A3 = '22222222-2222-4222-8222-222222222222';
+
+  it('makes zero ListenBrainz calls and keeps output/notices unchanged when listen_counts is omitted or false', async () => {
+    searchMock.mockResolvedValue({
+      count: 1,
+      artists: [{ id: A1, name: 'Radiohead', score: 100 }],
+    });
+    const omitted = await runToolContract(searchEntitiesTool, {
+      entityType: 'artist',
+      query: 'radiohead',
+    });
+    const explicitFalse = await runToolContract(searchEntitiesTool, {
+      entityType: 'artist',
+      query: 'radiohead',
+      listen_counts: false,
+    });
+    expect(getPopularityMock).not.toHaveBeenCalled();
+    expect(omitted.structuredContent).toEqual(explicitFalse.structuredContent);
+    expect(omitted.content).toEqual(explicitFalse.content);
+    expect(omitted.structuredContent).not.toHaveProperty('notice');
+  });
+
+  it('allows listen_counts=false on unsupported entity types without error', async () => {
+    searchMock.mockResolvedValueOnce({
+      count: 1,
+      series: [{ id: A1, name: 'Tone Poet', score: 100 }],
+    });
+    const result = await runToolContract(searchEntitiesTool, {
+      entityType: 'series',
+      query: 'Tone Poet',
+      listen_counts: false,
+    });
+    expect(result.isError).not.toBe(true);
+    expect(getPopularityMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['release', 'work', 'label', 'area', 'series'] as const)(
+    'rejects listen_counts=true on %s with listen_counts_unsupported before any fetch',
+    async (entityType) => {
+      const result = await runToolContract(searchEntitiesTool, {
+        entityType,
+        query: 'radiohead',
+        listen_counts: true,
+      });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ValidationError,
+          data: {
+            reason: 'listen_counts_unsupported',
+            recovery: { hint: expect.stringContaining('artist, release-group, or recording') },
+          },
+        },
+      });
+      expect(JSON.stringify(result.content)).toContain('listen_counts_unsupported');
+      expect(searchMock).not.toHaveBeenCalled();
+      expect(getPopularityMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['artist', 'artists'],
+    ['release-group', 'release-groups'],
+    ['recording', 'recordings'],
+  ] as const)(
+    'attaches listenCount and listenerCount for %s preserving order, 0 counts, and omitting nulls',
+    async (entityType, key) => {
+      searchMock.mockResolvedValueOnce({
+        count: 3,
+        [key]: [
+          { id: A1, name: 'First', title: 'First', score: 100 },
+          { id: A2, name: 'Second', title: 'Second', score: 90 },
+          { id: A3, name: 'Third', title: 'Third', score: 80 },
+        ],
+      });
+      getPopularityMock.mockResolvedValueOnce(
+        new Map([
+          [A1, { listenCount: 175710, listenerCount: 13409 }],
+          [A2, { listenCount: 0, listenerCount: 0 }],
+          [A3, { listenCount: null, listenerCount: null }],
+        ]),
+      );
+
+      const result = await runToolContract(searchEntitiesTool, {
+        entityType,
+        query: 'test',
+        listen_counts: true,
+      });
+      expect(result.isError).not.toBe(true);
+      expect(getPopularityMock).toHaveBeenCalledExactlyOnceWith(
+        entityType,
+        [A1, A2, A3],
+        expect.anything(),
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+      const rows = (result.structuredContent as { results: Record<string, unknown>[] }).results;
+      expect(rows.map((r) => r.mbid)).toEqual([A1, A2, A3]);
+      expect(rows[0]).toMatchObject({ score: 100, listenCount: 175710, listenerCount: 13409 });
+      expect(rows[1]).toMatchObject({ score: 90, listenCount: 0, listenerCount: 0 });
+      expect(rows[2]).not.toHaveProperty('listenCount');
+      expect(rows[2]).not.toHaveProperty('listenerCount');
+      // Complete single page → no redundant page-scope notice.
+      expect(result.structuredContent).not.toHaveProperty('notice');
+
+      const text = JSON.stringify(result.content);
+      expect(text).toContain('**Listens:** 175710 | **Listeners:** 13409');
+      expect(text).toContain('**Listens:** 0 | **Listeners:** 0');
+    },
+  );
+
+  it('skips ListenBrainz when search returns an empty or exhausted page', async () => {
+    searchMock.mockResolvedValueOnce({ count: 0, recordings: [] });
+    const result = await runToolContract(searchEntitiesTool, {
+      entityType: 'recording',
+      query: 'zzzznomatch',
+      listen_counts: true,
+    });
+    expect(result.isError).not.toBe(true);
+    expect(getPopularityMock).not.toHaveBeenCalled();
+  });
+
+  it('composes partial-page limit=100 listen notice with clamp and paging notices', async () => {
+    searchMock.mockResolvedValueOnce({
+      count: 200,
+      recordings: [{ id: A1, title: 'Karma Police', score: 100 }],
+    });
+    getPopularityMock.mockResolvedValueOnce(
+      new Map([[A1, { listenCount: 500, listenerCount: 50 }]]),
+    );
+
+    const result = await runToolContract(searchEntitiesTool, {
+      entityType: 'recording',
+      query: 'Karma Police',
+      limit: 101,
+      offset: 0,
+      listen_counts: true,
+    });
+    const notice = (result.structuredContent as { notice?: string }).notice;
+    const text = JSON.stringify(result.content);
+    for (const detail of [
+      'Requested limit 101 was clamped to 100.',
+      'offset=1',
+      'Listen counts apply only to the 1 row on this page; use limit=100 to compare more matches.',
+    ]) {
+      expect(notice).toContain(detail);
+      expect(text).toContain(detail);
+    }
+  });
+
+  it('degrades gracefully to MusicBrainz rows with notice when ListenBrainz fails', async () => {
+    searchMock.mockResolvedValueOnce({
+      count: 1,
+      artists: [{ id: A1, name: 'Radiohead', score: 100 }],
+    });
+    getPopularityMock.mockRejectedValueOnce(
+      new McpError(JsonRpcErrorCode.ServiceUnavailable, 'ListenBrainz 503'),
+    );
+
+    const result = await runToolContract(searchEntitiesTool, {
+      entityType: 'artist',
+      query: 'radiohead',
+      listen_counts: true,
+    });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      results: [{ mbid: A1, name: 'Radiohead', score: 100 }],
+      notice: expect.stringContaining('ListenBrainz listen counts were unavailable'),
+    });
+    expect((result.structuredContent as { results: object[] }).results[0]).not.toHaveProperty(
+      'listenCount',
+    );
+    expect(JSON.stringify(result.content)).toContain('ListenBrainz listen counts were unavailable');
+  });
+
+  it('emits page-scope listen notice on a final page when offset > 0', async () => {
+    searchMock.mockResolvedValueOnce({
+      count: 30,
+      artists: [{ id: A1, name: 'Radiohead', score: 90 }],
+    });
+    getPopularityMock.mockResolvedValueOnce(
+      new Map([[A1, { listenCount: 100, listenerCount: 10 }]]),
+    );
+
+    const result = await runToolContract(searchEntitiesTool, {
+      entityType: 'artist',
+      query: 'radio',
+      limit: 25,
+      offset: 29,
+      listen_counts: true,
+    });
+    expect(result.isError).not.toBe(true);
+    expect((result.structuredContent as { notice?: string }).notice).toContain(
+      'Listen counts apply only to the 1 row on this page; use limit=100 to compare more matches.',
+    );
+  });
+
+  it('rethrows non-McpError programmer bugs during ListenBrainz enrichment instead of degrading', async () => {
+    searchMock.mockResolvedValueOnce({
+      count: 1,
+      artists: [{ id: A1, name: 'Radiohead', score: 100 }],
+    });
+    getPopularityMock.mockRejectedValueOnce(new TypeError('unexpected bug'));
+
+    const result = await runToolContract(searchEntitiesTool, {
+      entityType: 'artist',
+      query: 'radiohead',
+      listen_counts: true,
+    });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.InternalError },
+    });
+  });
+
+  it('propagates caller AbortSignal cancellation during ListenBrainz enrichment as RequestCancelled', async () => {
+    const controller = new AbortController();
+    searchMock.mockResolvedValueOnce({
+      count: 1,
+      artists: [{ id: A1, name: 'Radiohead', score: 100 }],
+    });
+    getPopularityMock.mockImplementationOnce(async () => {
+      controller.abort(new Error('client gone'));
+      throw controller.signal.reason;
+    });
+
+    const result = await runToolContract(
+      searchEntitiesTool,
+      { entityType: 'artist', query: 'radiohead', listen_counts: true },
+      { context: { signal: controller.signal } },
+    );
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.RequestCancelled },
+    });
   });
 });
